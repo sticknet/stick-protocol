@@ -57,7 +57,7 @@ Alice -> Bob: [aIkPub], aEk1Pub, aEk2Pub, msg1Enc
 
 principal Bob[
 	bMaster = HASH(aIkPub^bSpkPriv, aEk1Pub^bIkPriv, aEk1Pub^bSpkPriv, aEk1Pub^bOpkPriv)
-	brkba1, bckba1 = HKDF(bmaster, nil, nil) // Root key and sending chain key
+	brkba1, bckba1 = HKDF(bMaster, nil, nil) // Root key and sending chain key
 ]
 
 principal Bob[
