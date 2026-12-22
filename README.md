@@ -107,8 +107,9 @@ yarn add stick-protocol-handlers@1.2.2
 ## Verification Tests
 
 The protocol's core properties are checked by two sets of formal models in `FormalVerification`: the
-<a href="https://verifpal.com/">Verifpal</a> models, written for Verifpal 0.52.0 and migrated to the 1.x language, and
-eleven <a href="https://bblanche.gitlabpages.inria.fr/proverif/">ProVerif</a> models that translate and extend them.
+<a href="https://verifpal.com/">Verifpal</a> models, originally written for Verifpal 0.52.0 then migrated to the
+1.x language, and eleven <a href="https://bblanche.gitlabpages.inria.fr/proverif/">ProVerif</a> models that
+translate and extend them.
 Not every model is expected to pass: the README in each folder lists the expected results and what they mean.
 
 ### Verifpal Models
