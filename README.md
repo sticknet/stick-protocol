@@ -129,7 +129,8 @@ Located under `FormalVerification/ProVerifModels`: the Verifpal models rewritten
 verify the Signal protocol and TLS 1.3. The difference is one of modelling practice rather than of what can be asked,
 since Verifpal 1.6.7 counts replay too. Six of the eleven have no Verifpal counterpart: one ablates a protocol feature to isolate how much depends on it,
 three run the same protocol under concurrent sessions, one isolates the symmetric ratchet over two sequential
-messages, and one is a historical pre-fix variant kept only for comparison against its fixed counterpart.
+messages, and one lets Bob take the verification key from the network, to show that authentication depends on checking
+it against a known one.
 
 Written and checked against ProVerif 2.05 (`opam install proverif`; see the
 <a href="https://bblanche.gitlabpages.inria.fr/proverif/install.html">official guide</a> for other ways). Run and

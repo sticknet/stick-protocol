@@ -55,6 +55,11 @@ held, which isolates the one-time prekey as the reason forward secrecy survives 
 keys. `postX` in the two `04_` models is the same kind of control: it has to fall, because if a leaked key opened
 nothing the leak would be testing nothing.
 
+`05_malicious_no_explicit_server_no_pinning.pv` is a control too. It differs from `05_malicious_no_explicit_server.pv`
+only in that Bob takes the verification key from the network instead of checking it against a known one. The attacker
+signs Alice's ciphertext again with a key of its own and Bob accepts it, so both forms of the correspondence break. The
+content is still Alice's and stays secret; what fails is the link between the message and her key.
+
 **A replay left open on purpose.** `02_sticky_session.pv`, `04_backward_secrecy_multi.pv` and
 `05_malicious_no_explicit_server_multi.pv` all fail the same way: one legitimate message delivered twice to two
 instances of the recipient. Only the injective form breaks, so nothing was forged. Closing it needs the stateful

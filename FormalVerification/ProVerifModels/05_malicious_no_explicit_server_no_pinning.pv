@@ -35,14 +35,14 @@ reduc forall m: bitstring, k: exponent; checksign(sign(m, k), pk(k)) = m.
 
 
 (* --- 3. EVENTS & QUERIES --- *)
-event AliceSends(bitstring).
-event BobReceives(bitstring).
+event AliceSends(G, bitstring).
+event BobReceives(G, bitstring).
 
 (* Confidentiality query for the post *)
 query attacker(post).
 
 (* Authentication query for the post *)
-query m: bitstring; inj-event(BobReceives(post)) ==> inj-event(AliceSends(post)).
+query m: bitstring, pub: G; inj-event(BobReceives(pub, m)) ==> inj-event(AliceSends(pub, m)).
 
 
 (* --- 4. ALICE'S PROCESS --- *)
@@ -57,7 +57,7 @@ let Alice(aChainKey: bitstring, aSigPriv: exponent) =
     let postEnc = senc(post, messageKey) in
     let postSigned = sign(postEnc, aSigPriv) in
 
-    event AliceSends(post);
+    event AliceSends(aSigPub, post);
     out(c, (aSigPub, postEnc, postSigned));
     0.
 
@@ -76,7 +76,7 @@ let Bob(aChainKey: bitstring) =
 
     let postDec = sdec(postEnc, messageKey) in
 
-    event BobReceives(postDec);
+    event BobReceives(aSigPub, postDec);
     0.
 
 
@@ -85,4 +85,4 @@ process
     new aChainKey: bitstring;
     new aSigPriv: exponent;
 
-    ( !Alice(aChainKey, aSigPriv) | !Bob(aChainKey) )
+    ( Alice(aChainKey, aSigPriv) | Bob(aChainKey) )
