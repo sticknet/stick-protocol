@@ -114,7 +114,20 @@ Not every model is expected to pass: the README in each folder lists the expecte
 
 ### Verifpal Models
 
-Checked against Verifpal 1.6.7. From `FormalVerification/VerifpalModels`, run:
+Checked against Verifpal 1.6.7, with the same verdicts under 1.6.9. Install it with one of the following, or see the
+<a href="https://verifpal.com/software">official page</a> for distribution packages and prebuilt binaries:
+```
+# macOS and Linux, with Homebrew
+brew tap verifpal.com/source https://github.com/symbolicsoft/verifpal
+brew install --cask verifpal
+
+# Windows
+winget install SymbolicSoftware.Verifpal
+
+# any system, with the Rust toolchain
+cargo install verifpal
+```
+Then, from `FormalVerification/VerifpalModels`, run:
 ```
 verifpal verify test_file.vp
 ```
@@ -122,9 +135,12 @@ Expected results: [FormalVerification/VerifpalModels/README.md](./FormalVerifica
 
 ### ProVerif Models
 
-Checked against ProVerif 2.05 (`opam install proverif`; see the
-<a href="https://bblanche.gitlabpages.inria.fr/proverif/install.html">official guide</a> for other ways). From
-`FormalVerification/ProVerifModels`, run and archive a model with:
+Checked against ProVerif 2.05. Install it with <a href="https://opam.ocaml.org/">opam</a>, or see the
+<a href="https://bblanche.gitlabpages.inria.fr/proverif/install.html">official guide</a> for other ways:
+```
+opam install proverif
+```
+Then, from `FormalVerification/ProVerifModels`, run and archive a model with:
 ```
 proverif file_name.pv > outputs/file_name.txt
 ```
