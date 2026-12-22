@@ -108,6 +108,7 @@ point, but the trailing `?` makes it a guard, so the branch is discarded there.
 Bob never reaches the decryption, and the confidentiality query ends up answered over an execution in which nothing of
 substance took place.
 
-`05_malicious_no_explicit_server.vp` reformulates the question without the scripted move, asking instead what happens
-when Bob accepts the verification key from the network rather than from a locally established value. Its ProVerif
-counterparts are the three `05_` models in the table above. See [NOTICE.md](../../NOTICE.md) for what this fork adds.
+`05_malicious_no_explicit_server.vp` reformulates the question without the scripted move: the network attacker acts on
+its own, and Bob checks the signature against a verification key the attacker cannot replace. Its direct ProVerif
+counterpart is `05_malicious_no_explicit_server.pv`; the other two `05_` models vary it, one with concurrent sessions
+and one without the pinned key. See [NOTICE.md](../../NOTICE.md) for what this fork adds.

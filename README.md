@@ -106,8 +106,8 @@ yarn add stick-protocol-handlers@1.2.2
 
 ## Verification Tests
 
-The protocol's core properties are checked by two generations of formal models: a legacy set in
-<a href="https://verifpal.com/">Verifpal</a>, kept for reference, and a translation into
+The protocol's core properties are checked by two generations of formal models: the original set in
+<a href="https://verifpal.com/">Verifpal</a>, and a translation into
 <a href="https://bblanche.gitlabpages.inria.fr/proverif/">ProVerif</a> that extends it.
 
 ### Verifpal Models
@@ -147,7 +147,8 @@ different margins — about six seconds for `01_pairwise_session_no_opk.pv` agai
 `01_pairwise_session.pv`, which differ only in the fourth Diffie-Hellman exchange.
 
 Not every model is expected to pass, and the failures don't all mean the same thing: some are the result being
-measured, one marks a limit of the tool, others are replays left open on purpose. See
+measured, one marks a limit of the tool, others are replays left open on purpose, and one reports a genuine weakness
+in session re-establishment. See
 [FormalVerification/ProVerifModels/README.md](./FormalVerification/ProVerifModels/README.md) for the expected result of
 each model and what its verdict means.
 
