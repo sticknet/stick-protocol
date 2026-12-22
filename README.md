@@ -106,35 +106,24 @@ yarn add stick-protocol-handlers@1.2.2
 
 ## Verification Tests
 
-The protocol's core properties are checked by two generations of formal models: the original set in
-<a href="https://verifpal.com/">Verifpal</a>, and a translation into
-<a href="https://bblanche.gitlabpages.inria.fr/proverif/">ProVerif</a> that extends it.
+The protocol's core properties are checked by two sets of formal models in `FormalVerification`: the
+<a href="https://verifpal.com/">Verifpal</a> models, written for Verifpal 0.52.0 and migrated to the 1.x language, and
+eleven <a href="https://bblanche.gitlabpages.inria.fr/proverif/">ProVerif</a> models that translate and extend them.
+Not every model is expected to pass: the README in each folder lists the expected results and what they mean.
 
 ### Verifpal Models
 
-Located under `FormalVerification/VerifpalModels` and run with `verifpal verify test_file.vp`. They were written for
-Verifpal 0.52.0, under which tests `01`-`04` pass and `05_malicious.vp` fails. Verifpal 1.0 rewrote the modelling
-language; on the migrated syntax (1.6.7) the verdicts shift — `01_` now fails both queries, `02_` and `04_` fail
-authentication but pass confidentiality, and `03_re-establish.vp` only runs after a modelling decision forced by 1.x
-dropping the constructs the original password model used, so its verdict reflects that decision rather than the
-original model. `05_malicious_no_explicit_server.vp` passes under 0.52.0 and keeps its confidentiality result under
-1.6.7, but now fails authentication on a replay that version can see; it covers the same scenario as `05_malicious.vp`
-without a scripted server principal, which in the original leaves the test unable to say anything about the protocol
-once the signature check fails. Outputs are in `outputs/`; what the migration changed and what each verdict means is
-in [NOTICE.md](./NOTICE.md).
+Checked against Verifpal 1.6.7. From `FormalVerification/VerifpalModels`, run:
+```
+verifpal verify test_file.vp
+```
+Expected results: [FormalVerification/VerifpalModels/README.md](./FormalVerification/VerifpalModels/README.md).
 
 ### ProVerif Models
 
-Located under `FormalVerification/ProVerifModels`: the Verifpal models rewritten in ProVerif, a tool already used to
-verify the Signal protocol and TLS 1.3. The difference is one of modelling practice rather than of what can be asked,
-since Verifpal 1.6.7 counts replay too. Six of the eleven have no Verifpal counterpart: one ablates a protocol feature to isolate how much depends on it,
-three run the same protocol under concurrent sessions, one isolates the symmetric ratchet over two sequential
-messages, and one lets Bob take the verification key from the network, to show that authentication depends on checking
-it against a known one.
-
-Written and checked against ProVerif 2.05 (`opam install proverif`; see the
-<a href="https://bblanche.gitlabpages.inria.fr/proverif/install.html">official guide</a> for other ways). Run and
-archive a model with:
+Checked against ProVerif 2.05 (`opam install proverif`; see the
+<a href="https://bblanche.gitlabpages.inria.fr/proverif/install.html">official guide</a> for other ways). From
+`FormalVerification/ProVerifModels`, run and archive a model with:
 ```
 proverif file_name.pv > outputs/file_name.txt
 ```
@@ -142,20 +131,13 @@ or regenerate every output at once:
 ```
 for f in *.pv; do proverif "$f" > "outputs/${f%.pv}.txt"; done
 ```
-Nine of the eleven finish in under a second; the two that declare Diffie-Hellman commutativity are slower, and by very
-different margins — about six seconds for `01_pairwise_session_no_opk.pv` against roughly eight minutes for
-`01_pairwise_session.pv`, which differ only in the fourth Diffie-Hellman exchange.
+Nine of the eleven finish in under a second, `01_pairwise_session_no_opk.pv` in about six seconds and
+`01_pairwise_session.pv` in about eight minutes.
 
-Not every model is expected to pass, and the failures don't all mean the same thing: some are the result being
-measured, one marks a limit of the tool, others are replays left open on purpose, and one reports a genuine weakness
-in session re-establishment. See
-[FormalVerification/ProVerifModels/README.md](./FormalVerification/ProVerifModels/README.md) for the expected result of
-each model and what its verdict means.
+Expected results: [FormalVerification/ProVerifModels/README.md](./FormalVerification/ProVerifModels/README.md).
 
 ## License
 
 Copyright © 2018-2024 <a href="https://www.sticknet.org">Sticknet</a>
 
 Licensed under the GPLv3: http://www.gnu.org/licenses/gpl-3.0.html
-
-See [NOTICE.md](./NOTICE.md) for attribution of contributed work.
