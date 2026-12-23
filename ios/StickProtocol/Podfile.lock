@@ -1,7 +1,7 @@
 PODS:
-  - CocoaLumberjack (3.8.5):
-    - CocoaLumberjack/Core (= 3.8.5)
-  - CocoaLumberjack/Core (3.8.5)
+  - CocoaLumberjack (3.9.1):
+    - CocoaLumberjack/Core (= 3.9.1)
+  - CocoaLumberjack/Core (3.9.1)
   - CryptoSwift (1.8.2)
   - Mantle (2.2.0):
     - Mantle/extobjc (= 2.2.0)
@@ -107,15 +107,15 @@ CHECKOUT OPTIONS:
     :git: https://github.com/signalapp/YapDatabase.git
 
 SPEC CHECKSUMS:
-  CocoaLumberjack: 6a459bc897d6d80bd1b8c78482ec7ad05dffc3f0
+  CocoaLumberjack: e4ba3b414dfca8c1916c6303d37f63b3a95134c6
   CryptoSwift: c63a805d8bb5e5538e88af4e44bb537776af11ea
   Mantle: c5aa8794a29a022dfbbfc9799af95f477a69b62d
   SignalArgon2: 1c24183835ca861e6af06631c18b1671cdf35571
   SimpleKeychain: 130211269f88f038d7dc5254cf0b1b9ce978c398
   SQLCipher: 30a8e81afa6128e600b17ffa77d0f92fa05ed208
   StickySignalProtocolC: 8d19963b60b8d099605421280d1068b2d92d49c8
-  YapDatabase: b418a4baa6906e8028748938f9159807fd039af4
+  YapDatabase: aa940b69c1923d3810f4dd671d3193705044e82f
 
-PODFILE CHECKSUM: e28a72443bd599866167adff076aa7fd0d3ba9cb
+PODFILE CHECKSUM: 3f83ab798ecc0a518ae3aa91cf516a7d7ad0b199
 
 COCOAPODS: 1.15.2
