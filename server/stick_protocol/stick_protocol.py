@@ -5,6 +5,8 @@
 
 import uuid, hashlib
 
+from django.utils import timezone
+
 from .models import IdentityKey, SignedPreKey, PreKey, EncryptionSenderKey, DecryptionSenderKey, PendingKey, Party
 
 
@@ -62,12 +64,18 @@ class StickProtocol():
 
     def get_pre_key_bundle(self, data):
         """
-        The following get method is used to fetch the PreKeyBundle of user to create a pairwise signal session. The request must contain
-        a boolean `is_sticky` to know whether this bundle would be used to communicate a SenderKey or not. If it will be used to
-        communicate a SenderKey, then the PreKey must be marked as used, otherwise the PreKey is deleted from the server.
+        The following get method is used to fetch the PreKeyBundle of user to create a pairwise signal session.
+
+        The PreKey handed out is marked as used and stamped with `used_at`. Whether it is kept or deleted is no
+        longer decided by the requester: a used PreKey that a sender key references must survive, because its
+        private part is what lets the owner re-establish that sticky session on a new device; a used PreKey that
+        nothing references can be pruned by the integrating server after a grace period (see the `used_at` field).
+        `is_sticky` is still accepted in `data` for compatibility, but it has no effect.
+
+        The integrating server must decide whether the requesting user is allowed to fetch this user's bundle
+        (see `is_authorized_for`) and should meter requests per caller: every call consumes one PreKey.
         """
         user_id = data['user_id']
-        is_sticky = data['is_sticky']
         user = self.User.objects.get(id=user_id)
         identity_key = IdentityKey.objects.get(user=user, active=True)
         signed_pre_key = SignedPreKey.objects.get(user=user, active=True)
@@ -85,17 +93,16 @@ class StickProtocol():
         if pre_key:
             PKB['pre_key'] = pre_key.public
             PKB['pre_key_id'] = pre_key.key_id
-            if not is_sticky:
-                pre_key.delete()
-            else:
-                pre_key.used = True
-                pre_key.save()
+            self.__mark_pre_key_used(pre_key)
         return PKB
 
     def get_pre_key_bundles(self, current_user, users_id):
         """
         Similar to the above method, but fetches PreKeyBundles of several users at once. This method allows a user to
         communicate their SenderKey to multiple members of a party at once.
+
+        As with `get_pre_key_bundle`, the integrating server is expected to check `is_authorized_for(current_user, id)`
+        for every id before calling this, and to meter the endpoint.
         """
         bundles = {}
         # Make sure the current user is the first in the list. When creating DecryptionSenderKeys client-side to share
@@ -128,8 +135,7 @@ class StickProtocol():
             if pre_key:
                 PKB['pre_key'] = pre_key.public
                 PKB['pre_key_id'] = pre_key.key_id
-                pre_key.used = True
-                pre_key.save()
+                self.__mark_pre_key_used(pre_key)
             bundles[id] = PKB
         for id in to_be_removed:
             users_id.remove(id)
@@ -158,39 +164,11 @@ class StickProtocol():
                 return {'party_exists': False}
 
         # You need to check whether the user is authorized to fetch that SenderKey
-        authorized = False
-        party_exists = True
         if user in member.blocked.all():  # A blocked user is not authorized
-            return {'authorized': authorized}
-        if is_invitation:  # An invited user is authorized
-            group = self.Group.objects.get(id=stick_id[:36])
-            if group in user.invited_groups.all():
-                authorized = True
-        elif stick_id.startswith(user.parties.get(individual=False).id) or stick_id.startswith(user.parties.get(
-                individual=True).id):  # A user is authorized to fetch SenderKeys of their own profile (user.party.id)
-            authorized = True
-        else:
-            group_id = stick_id[:36]
-            group = self.Group.objects.filter(id=group_id).first()
-            if group:
-                if group in user.groups.all():  # A group member is authorized
-                    authorized = True
-            else:
-                party = Party.objects.filter(id=stick_id[:36]).first()
-                if not party:
-                    return {'party_exists': False}
-                # A user connected with another user should be authorized
-                if party.user and user in party.user.connections.all():
-                    authorized = True
-                else:
-                    if user in party.connections.all():  # A user in the connections list of a party should be authorized
-                        authorized = True
-                    else:
-                        user_groups = user.groups.all()
-                        for group in party.groups.all():
-                            if group in user_groups:  # If a Party and a User have a mutual Group, then that user is authorized
-                                authorized = True
-                                break
+            return {'authorized': False}
+        authorized, party_exists = self.check_stick_id_authorization(user, stick_id, is_invitation)
+        if not party_exists:
+            return {'party_exists': False}
         if not authorized:  # if NOT authorized, return 401
             return {'authorized': authorized}
 
@@ -202,20 +180,118 @@ class StickProtocol():
             chain_id = stick_id[36:]
             sender_key = EncryptionSenderKey.objects.filter(party_id=party_id, chain_id=chain_id, user=user).first()
         key = None
-        phone = None
+        pending = False
         if sender_key:  # If the SenderKey exists, we will return it
             if member_id != user.id:
                 key = {'key': sender_key.key, 'identity_key_id': sender_key.identity_key.key_id}
             else:
                 key = {'id': sender_key.key_id, 'key': sender_key.key, 'step': sender_key.step,
                        'identity_key_id': sender_key.identity_key.key_id}
-        # SenderKey does not exist, send a `PendingKey` request to the target user to upload their key,
-        # through a realtime database.
+        # SenderKey does not exist: record a `PendingKey` so the owner is asked to upload their key. Nothing that
+        # identifies the owner (such as a phone number) is returned to the requester; the integrating server
+        # notifies the owner through its own channel.
         else:
             if not PendingKey.objects.filter(user=user, stick_id=stick_id).exists():
                 PendingKey.objects.create(user=user, owner=member, stick_id=stick_id)
-                phone = member.phone
-        return {'authorized': authorized, 'sender_key': key, 'phone': phone, 'party_exists': party_exists}
+                pending = True
+        return {'authorized': authorized, 'sender_key': key, 'pending': pending, 'party_exists': party_exists}
+
+    def check_stick_id_authorization(self, user, stick_id, is_invitation=False):
+        """
+        Decides whether `user` may read the sender keys of the sticky session `stick_id`.
+
+        Returns a tuple `(authorized, party_exists)`. `party_exists` is False when the stick_id names neither a
+        group nor a Party, in which case `authorized` is also False.
+
+        A user is authorized when the stick_id belongs to one of their own parties (their profile), to a group they
+        are a member of (or invited to, when `is_invitation` is set), or to a Party whose owner is one of their
+        connections, whose connections list contains them, or that shares a group with them.
+        """
+        if is_invitation:  # An invited user is authorized
+            group = self.Group.objects.filter(id=stick_id[:36]).first()
+            if not group:
+                return False, False
+            return group in user.invited_groups.all(), True
+        # A user is authorized to fetch SenderKeys of their own profile parties (user.party.id)
+        if any(stick_id.startswith(str(party_id)) for party_id in user.parties.values_list('id', flat=True)):
+            return True, True
+        group_id = stick_id[:36]
+        group = self.Group.objects.filter(id=group_id).first()
+        if group:
+            return group in user.groups.all(), True  # A group member is authorized
+        party = Party.objects.filter(id=group_id).first()
+        if not party:
+            return False, False
+        if party.user and user in party.user.connections.all():  # A user connected with another user should be authorized
+            return True, True
+        if user in party.connections.all():  # A user in the connections list of a party should be authorized
+            return True, True
+        # If a Party and a User have a mutual Group, then that user is authorized
+        if party.groups.filter(id__in=user.groups.values_list('id', flat=True)).exists():
+            return True, True
+        return False, True
+
+    def is_authorized_for(self, user, member_id):
+        """
+        Decides whether `user` may fetch key material (a PreKeyBundle) of the user `member_id`.
+
+        PreKeyBundles contain only public keys, but every fetch consumes one of the target's one-time PreKeys, so
+        the integrating server should only serve them to users who have a reason to start a session with the target:
+        the user themself, a connection, a member of a common group, or a party to a pending group invitation
+        (a member uploads a sender key to an invitee, and an invitee may need a member's bundle once they join).
+        A user blocked by the target is never authorized.
+
+        The integrating server is expected to call this before `get_pre_key_bundle` / `get_pre_key_bundles`, and
+        to meter those endpoints per caller on top of it.
+        """
+        if str(member_id) == str(user.id):
+            return True
+        member = self.User.objects.filter(id=member_id).first()
+        if not member:
+            return False
+        if user in member.blocked.all():
+            return False
+        if member in user.connections.all() or user in member.connections.all():
+            return True
+        user_group_ids = user.groups.values_list('id', flat=True)
+        if member.groups.filter(id__in=user_group_ids).exists():
+            return True
+        if member.invited_groups.filter(id__in=user_group_ids).exists():
+            return True
+        if user.invited_groups.filter(id__in=member.groups.values_list('id', flat=True)).exists():
+            return True
+        return False
+
+    def update_chain_step(self, user, stick_id, step):
+        """
+        Records the chain step of the user's own sticky session `stick_id` after an encryption.
+
+        The step only ever moves forward: a value lower than or equal to the stored one is ignored, so a device
+        holding stale state cannot rewind the step the user's other devices synchronise to (a rewind would make a
+        device re-use a message key, and with it the AES key and IV, for a second plaintext). Values that are not
+        integers, negative, or further ahead than one session life cycle from the stored step are rejected.
+
+        Returns True when the stored step was advanced, False otherwise. The integrating server should call this
+        from every endpoint that accepts a `chain_step` instead of assigning the field directly.
+        """
+        try:
+            step = int(step)
+        except (TypeError, ValueError):
+            return False
+        if step < 0:
+            return False
+        party_id = stick_id[:36]
+        chain_id = stick_id[36:]
+        current = EncryptionSenderKey.objects.filter(party_id=party_id, chain_id=chain_id, user=user).first()
+        if current is None or step <= current.step or step - current.step > self.session_life_cycle:
+            return False
+        updated = EncryptionSenderKey.objects.filter(pk=current.pk, step__lt=step).update(step=step)
+        return updated == 1
+
+    def __mark_pre_key_used(self, pre_key):
+        pre_key.used = True
+        pre_key.used_at = timezone.now()
+        pre_key.save(update_fields=['used', 'used_at'])
 
     def get_standard_sender_keys(self, data, user, group):
         """
@@ -451,6 +527,10 @@ class StickProtocol():
         and PreKeys (using a secret key derived from the password through Argon2).
         The user will be able to re-establish their pairwise signal sessions. After that, the user can decrypt their ESKs
         as well as any of the DSKs the was sent to them, which they can fetch again from the server as needed.
+
+        This library has no request context, so it cannot limit attempts. The integrating server must count failed
+        password checks per user and block further attempts for a period once a threshold is reached, on this
+        endpoint and on every other endpoint that calls `check_password`.
         """
         if user.check_password(data['password_hash']):  # This will create a "double-hash" and verify it
             signed_pre_keys_list = SignedPreKey.objects.filter(user=user)
@@ -496,7 +576,12 @@ class StickProtocol():
 
     def process_reencrypted_keys(self, data, user):
         """
-        A method to process reencrypted keys for when changing the user's password
+        A method to process reencrypted keys for when changing the user's password.
+
+        The current password is checked here, so the integrating server must not write anything else that depends
+        on the new password (for example re-encrypted application data) before this method has returned success,
+        and should run the whole password change in one database transaction. Failed checks count towards the same
+        attempt limit as `verify_password_and_get_keys`.
         """
         success = False
         if user.check_password(data['current_pass']):

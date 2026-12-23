@@ -58,6 +58,10 @@ class PreKey(models.Model):
     public = models.CharField(max_length=44)
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='pre_keys')
     used = models.BooleanField(default=False)
+    # When the PreKey was handed out in a PreKeyBundle. A used PreKey that no sender key references
+    # (see `esk_pk` / `dsk_pk`) can be pruned after a grace period; one that does is kept, because
+    # the private part is needed to re-establish the sticky session on a new device.
+    used_at = models.DateTimeField(blank=True, null=True)
     cipher = models.CharField(max_length=88)
     salt = models.CharField(max_length=44)
     dt_timestamp = models.DateTimeField(auto_now_add=True)
