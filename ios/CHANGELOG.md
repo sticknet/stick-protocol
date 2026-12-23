@@ -13,7 +13,7 @@ Added
   excluded from backups. `openOrReset` deletes an encrypted file whose key is gone and
   reports it, so the integrator can send the user to login. (R19, T2)
 - `StickProtocolTests`: the first XCTest target of the library, covering the migration,
-  reopen, wrong key, missing key, fresh database and deletion.
+  reopen, wrong key, missing key, malformed key, crash recovery, fresh database and deletion.
 
 Changed
 - The `DatabaseSetup` sample is now Swift and opens the database through

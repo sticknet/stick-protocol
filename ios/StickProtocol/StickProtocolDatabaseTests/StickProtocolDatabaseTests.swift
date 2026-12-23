@@ -85,6 +85,9 @@ final class StickProtocolDatabaseTests: XCTestCase {
         XCTAssertEqual(store.keyHex?.count, 64)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path + ".encrypting"))
         XCTAssertTrue(StickProtocolDatabase.isExcludedFromBackup(at: url))
+        for suffix in ["-wal", "-shm"] where FileManager.default.fileExists(atPath: url.path + suffix) {
+            XCTAssertTrue(StickProtocolDatabase.isExcludedFromBackup(at: URL(fileURLWithPath: url.path + suffix)), suffix)
+        }
         XCTAssertTrue(rawOpenSucceeds(keyHex: store.keyHex), "the stored key must unlock the file")
         XCTAssertFalse(rawOpenSucceeds(keyHex: nil), "the file must not open without a key")
     }
@@ -148,6 +151,47 @@ final class StickProtocolDatabaseTests: XCTestCase {
         XCTAssertEqual(String(data: StickProtocolDatabase.rawKeySpec(hex), encoding: .utf8), "x'\(hex)'")
         XCTAssertEqual(StickProtocolDatabase.generateKeyHex().count, 64)
         XCTAssertNotEqual(StickProtocolDatabase.generateKeyHex(), StickProtocolDatabase.generateKeyHex())
+    }
+
+    func testStrandedEncryptedCopyIsMovedIntoPlace() throws {
+        // Simulate a crash after the export finished but before the swap: an encrypted copy exists, the original
+        // is gone (the defensive case), the key is stored.
+        writeLegacyPlaintextDatabase(objects: ["ik1": "private-key-1"])
+        let store = InMemoryKeyStore()
+        try withDatabase { try StickProtocolDatabase.open(at: url, keyStore: store) }
+        let temp = StickProtocolDatabase.migrationTempURL(for: url)
+        try FileManager.default.moveItem(at: url, to: temp)
+        StickProtocolDatabase.deleteDatabase(at: url)
+
+        try withDatabase {
+            let database = try StickProtocolDatabase.open(at: url, keyStore: store)
+            XCTAssertEqual(read(database, key: "ik1"), "private-key-1")
+            return database
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temp.path))
+    }
+
+    func testPartialCopyNextToPlaintextIsDiscardedAndMigrationRedone() throws {
+        writeLegacyPlaintextDatabase(objects: ["ik1": "private-key-1"])
+        let temp = StickProtocolDatabase.migrationTempURL(for: url)
+        try Data("garbage".utf8).write(to: temp)
+        let store = InMemoryKeyStore()
+        try withDatabase {
+            let database = try StickProtocolDatabase.open(at: url, keyStore: store)
+            XCTAssertEqual(read(database, key: "ik1"), "private-key-1")
+            return database
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temp.path))
+        XCTAssertFalse(StickProtocolDatabase.isPlaintextSQLite(at: url))
+    }
+
+    func testMalformedStoredKeyIsRefused() {
+        let store = InMemoryKeyStore()
+        store.keyHex = "not-a-key"
+        XCTAssertThrowsError(try StickProtocolDatabase.open(at: url, keyStore: store)) { error in
+            if case .keychain = error as? StickProtocolDatabaseError {} else { XCTFail("\(error)") }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
     func testDeleteRemovesSidecars() throws {

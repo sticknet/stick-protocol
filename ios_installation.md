@@ -53,7 +53,6 @@ pod 'Mantle', :modular_headers => true
 ```
 #import <YapDatabase/YapDatabase.h>
 #import <CommonCrypto/CommonHMAC.h>
-#import "DatabaseSetup.h"
 #import "CommonCryptoProvider.h"
 #import "SignalAddress.h"
 #import "SignalCiphertext.h"

@@ -110,10 +110,14 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
     // MARK: - Testable core
 
     public static func open(at url: URL, keyStore: StickProtocolDatabaseKeyStore) throws -> YapDatabase {
+        try recoverStrandedMigration(at: url)
         let exists = FileManager.default.fileExists(atPath: url.path)
         let plaintext = exists && isPlaintextSQLite(at: url)
         let keyHex: String
         if let stored = try keyStore.loadKeyHex() {
+            guard isValidKeyHex(stored) else {
+                throw StickProtocolDatabaseError.keychain("stored database key is malformed")
+            }
             keyHex = stored
         } else {
             if exists && !plaintext {
@@ -146,6 +150,32 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
         return removed
     }
 
+    static func isValidKeyHex(_ hex: String) -> Bool {
+        return hex.count == 64 && hex.allSatisfy { $0.isHexDigit }
+    }
+
+    static func migrationTempURL(for url: URL) -> URL {
+        return URL(fileURLWithPath: url.path + ".encrypting")
+    }
+
+    /// The swap in `encryptInPlace` is atomic, but a crash between the export and the swap leaves a finished
+    /// encrypted copy next to the plaintext file; a crash in any other window leaves a partial copy. A finished
+    /// copy with no original left (should never happen with an atomic replace, kept for safety) is moved into
+    /// place; anything else is deleted and the migration runs again from the plaintext file.
+    static func recoverStrandedMigration(at url: URL) throws {
+        let temp = migrationTempURL(for: url)
+        guard FileManager.default.fileExists(atPath: temp.path) else { return }
+        if !FileManager.default.fileExists(atPath: url.path) && !isPlaintextSQLite(at: temp) {
+            do {
+                try FileManager.default.moveItem(at: temp, to: url)
+                return
+            } catch {
+                throw StickProtocolDatabaseError.migrationFailed("recover: \(error)")
+            }
+        }
+        deleteDatabase(at: temp)
+    }
+
     /// A plain SQLite file starts with the magic header; a SQLCipher file starts with random salt.
     static func isPlaintextSQLite(at url: URL) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
@@ -170,7 +200,7 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
     /// Encrypts a plaintext database in place with `sqlcipher_export`: attach an empty encrypted database, copy
     /// everything into it, then swap the files. A failure before the swap leaves the original untouched.
     static func encryptInPlace(at url: URL, keyHex: String) throws {
-        let temp = URL(fileURLWithPath: url.path + ".encrypting")
+        let temp = migrationTempURL(for: url)
         deleteDatabase(at: temp)
         var handle: OpaquePointer?
         // CREATE is needed for the ATTACH below: an attached database is created with the main connection's flags.
@@ -181,10 +211,10 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
             throw StickProtocolDatabaseError.migrationFailed("open: \(message)")
         }
         do {
-            let escapedPath = temp.path.replacingOccurrences(of: "'", with: "''")
-            try exec(db, "ATTACH DATABASE '\(escapedPath)' AS encrypted KEY \"x'\(keyHex)'\";")
-            try exec(db, "SELECT sqlcipher_export('encrypted');")
-            try exec(db, "DETACH DATABASE encrypted;")
+            // Path and key are bound, never spliced into SQL, and never appear in an error message.
+            try attach(db, path: temp.path, keySpec: rawKeySpec(keyHex))
+            try exec(db, "SELECT sqlcipher_export('encrypted');", step: "export")
+            try exec(db, "DETACH DATABASE encrypted;", step: "detach")
         } catch {
             sqlite3_close(db)
             deleteDatabase(at: temp)
@@ -195,20 +225,42 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
             deleteDatabase(at: temp)
             throw StickProtocolDatabaseError.migrationFailed("export produced no encrypted file")
         }
+        // The connection is closed, so the plaintext file has no live WAL; its sidecars can go first. The data file
+        // itself is swapped atomically, so there is no window with neither file in place.
+        for suffix in sidecarSuffixes where !suffix.isEmpty {
+            try? FileManager.default.removeItem(atPath: url.path + suffix)
+        }
         do {
-            deleteDatabase(at: url)
-            try FileManager.default.moveItem(at: temp, to: url)
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
         } catch {
+            deleteDatabase(at: temp)
             throw StickProtocolDatabaseError.migrationFailed("swap: \(error)")
         }
     }
 
-    private static func exec(_ db: OpaquePointer, _ sql: String) throws {
+    private static func attach(_ db: OpaquePointer, path: String, keySpec: Data) throws {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "ATTACH DATABASE ? AS encrypted KEY ?;", -1, &statement, nil) == SQLITE_OK,
+              let stmt = statement else {
+            throw StickProtocolDatabaseError.migrationFailed("attach: \(String(cString: sqlite3_errmsg(db)))")
+        }
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)   // SQLITE_TRANSIENT
+        guard sqlite3_bind_text(stmt, 1, path, -1, transient) == SQLITE_OK,
+              keySpec.withUnsafeBytes({ sqlite3_bind_blob(stmt, 2, $0.baseAddress, Int32(keySpec.count), transient) }) == SQLITE_OK else {
+            throw StickProtocolDatabaseError.migrationFailed("attach: bind failed")
+        }
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw StickProtocolDatabaseError.migrationFailed("attach: \(String(cString: sqlite3_errmsg(db)))")
+        }
+    }
+
+    private static func exec(_ db: OpaquePointer, _ sql: String, step: String) throws {
         var errorMessage: UnsafeMutablePointer<CChar>?
         guard sqlite3_exec(db, sql, nil, nil, &errorMessage) == SQLITE_OK else {
             let message = errorMessage.map { String(cString: $0) } ?? "unknown"
             sqlite3_free(errorMessage)
-            throw StickProtocolDatabaseError.migrationFailed("\(sql.prefix(24))…: \(message)")
+            throw StickProtocolDatabaseError.migrationFailed("\(step): \(message)")
         }
     }
 
