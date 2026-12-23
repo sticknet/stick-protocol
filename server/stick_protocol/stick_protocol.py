@@ -5,6 +5,7 @@
 
 import uuid, hashlib
 
+from django.db import transaction
 from django.utils import timezone
 
 from .models import IdentityKey, SignedPreKey, PreKey, EncryptionSenderKey, DecryptionSenderKey, PendingKey, Party
@@ -231,15 +232,22 @@ class StickProtocol():
             return True, True
         return False, True
 
-    def is_authorized_for(self, user, member_id):
+    def is_authorized_for(self, user, member_id, stick_id=None):
         """
         Decides whether `user` may fetch key material (a PreKeyBundle) of the user `member_id`.
 
         PreKeyBundles contain only public keys, but every fetch consumes one of the target's one-time PreKeys, so
-        the integrating server should only serve them to users who have a reason to start a session with the target:
-        the user themself, a connection, a member of a common group, or a party to a pending group invitation
-        (a member uploads a sender key to an invitee, and an invitee may need a member's bundle once they join).
-        A user blocked by the target is never authorized.
+        the integrating server should only serve them to users who have a reason to start a session with the target.
+        A user blocked by the target is never authorized. Otherwise the fetch is authorized when either holds:
+
+        * `stick_id` is given and both users are participants of that session, by the same rule `get_sender_key`
+          applies (`check_stick_id_authorization`). This is the complete rule: a Party can join users who are
+          neither connected nor in a common group (two connections of a profile's owner, or the members of
+          different groups shared to together), and they distribute sender keys to each other, including in reply
+          to a pending-key request. Clients should therefore send the stick_id with a bundle fetch.
+        * Without a session: the user themself, a connection, a member of a common group, or a party to a pending
+          group invitation (a member uploads a sender key to an invitee, and an invitee may need a member's bundle
+          once they join).
 
         The integrating server is expected to call this before `get_pre_key_bundle` / `get_pre_key_bundles`, and
         to meter those endpoints per caller on top of it.
@@ -251,6 +259,11 @@ class StickProtocol():
             return False
         if user in member.blocked.all():
             return False
+        if isinstance(stick_id, str) and stick_id:
+            caller_in_session, _ = self.check_stick_id_authorization(user, stick_id)
+            member_in_session, _ = self.check_stick_id_authorization(member, stick_id)
+            if caller_in_session and member_in_session:
+                return True
         if member in user.connections.all() or user in member.connections.all():
             return True
         user_group_ids = user.groups.values_list('id', flat=True)
@@ -272,16 +285,25 @@ class StickProtocol():
         integers, negative, or further ahead than one session life cycle from the stored step are rejected.
 
         Returns True when the stored step was advanced, False otherwise. The integrating server should call this
-        from every endpoint that accepts a `chain_step` instead of assigning the field directly.
+        from every endpoint that accepts a `chain_step` instead of assigning the field directly. Malformed input
+        (a step that is not a whole number, a stick_id that is not a string or has no numeric chain suffix) returns
+        False without raising, so request data can be passed in directly.
         """
-        try:
+        if isinstance(step, bool):
+            return False
+        if isinstance(step, str):
+            step = step.strip()
+            if not step.isdigit():
+                return False
             step = int(step)
-        except (TypeError, ValueError):
+        elif not isinstance(step, int):
             return False
         if step < 0:
             return False
+        if not isinstance(stick_id, str) or len(stick_id) <= 36 or not stick_id[36:].isdigit():
+            return False
         party_id = stick_id[:36]
-        chain_id = stick_id[36:]
+        chain_id = int(stick_id[36:])
         current = EncryptionSenderKey.objects.filter(party_id=party_id, chain_id=chain_id, user=user).first()
         if current is None or step <= current.step or step - current.step > self.session_life_cycle:
             return False
@@ -578,31 +600,43 @@ class StickProtocol():
         """
         A method to process reencrypted keys for when changing the user's password.
 
-        The current password is checked here, so the integrating server must not write anything else that depends
-        on the new password (for example re-encrypted application data) before this method has returned success,
-        and should run the whole password change in one database transaction. Failed checks count towards the same
-        attempt limit as `verify_password_and_get_keys`.
+        The submission must cover every stored key of the user: every PreKey, SignedPreKey and IdentityKey id the
+        server holds must appear in `data` with a cipher under the new password. Otherwise the change is refused
+        and nothing is written, because a key left under the old password cannot be decrypted at the next login,
+        which fails as a whole. Keys can be missing from a device's local store when another device of the same
+        account generated them after this device logged in (a PreKey refill, a SignedPreKey or IdentityKey
+        refresh), so clients should re-encrypt the full set the server returns, not what they hold locally.
+        Submitted ids the server does not hold are ignored.
+
+        The current password is checked here, before any write, and all writes happen in one transaction. The
+        integrating server must not write anything else that depends on the new password (for example re-encrypted
+        application data) before this method has returned success, and should run the whole password change in the
+        same transaction. Failed checks count towards the same attempt limit as `verify_password_and_get_keys`.
+
+        Returns `{'success': True}` or `{'success': False, 'reason': <'wrong_password' | 'incomplete'>}`.
         """
-        success = False
-        if user.check_password(data['current_pass']):
-            for key in data['pre_keys']:
-                pre_key = PreKey.objects.filter(key_id=key['id'], user=user).first()
-                if pre_key:
-                    pre_key.cipher = key['cipher']
-                    pre_key.salt = key['salt']
-                    pre_key.save()
-            for key in data['signed_pre_keys']:
-                spk = SignedPreKey.objects.get(key_id=key['id'], user=user)
-                spk.cipher = key['cipher']
-                spk.salt = key['salt']
-                spk.save()
-            for key in data['identity_keys']:
-                ik = IdentityKey.objects.get(key_id=key['id'], user=user)
-                ik.cipher = key['cipher']
-                ik.salt = key['salt']
-                ik.save()
+        if not user.check_password(data['current_pass']):
+            return {'success': False, 'reason': 'wrong_password'}
+        submitted = {}
+        for name, model in (('pre_keys', PreKey), ('signed_pre_keys', SignedPreKey), ('identity_keys', IdentityKey)):
+            by_id = {}
+            for key in data.get(name, []):
+                try:
+                    by_id[int(key['id'])] = key
+                except (KeyError, TypeError, ValueError):
+                    return {'success': False, 'reason': 'incomplete'}
+            stored_ids = set(model.objects.filter(user=user).values_list('key_id', flat=True))
+            if not stored_ids.issubset(by_id.keys()):
+                return {'success': False, 'reason': 'incomplete'}
+            submitted[model] = by_id
+        with transaction.atomic():
+            for model, by_id in submitted.items():
+                for record in model.objects.filter(user=user):
+                    key = by_id[record.key_id]
+                    record.cipher = key['cipher']
+                    record.salt = key['salt']
+                    record.save(update_fields=['cipher', 'salt'])
             user.password_salt = data['new_salt']
             user.set_password(data['new_pass'])
             user.save()
-            success = True
-        return {'success': success}
+        return {'success': True}
