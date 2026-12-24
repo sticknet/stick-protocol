@@ -3,6 +3,7 @@ package com.stiiick.stickprotocol.util;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -36,6 +37,7 @@ public class IdentityKeyUtilTest {
         legacyPreferences.edit().clear().commit();
         Preferences.setActiveIdentityKeyId(context, -1);
         Preferences.setNextIdentityKeyId(context, 0);
+        Preferences.setLocalRegistrationId(context, 4242);
     }
 
     @Test
@@ -148,5 +150,26 @@ public class IdentityKeyUtilTest {
         IdentityKeyUtil.getIdentityKey(context);
 
         assertEquals(highest + 1, Preferences.getNextIdentityKeyId(context));
+    }
+
+    @Test
+    public void deviceLoggedOutBeforeThisVersionLooksLikeFirstKeyActiveButIsNot() {
+        // The old logout wrote 0 into the active id and next id, zeroed the registration id, dropped every table
+        // and left the copy behind. 0 is also what a live device has as its first key id; only the registration id
+        // tells the two apart.
+        ECKeyPair stale = Curve.generateKeyPair();
+        legacyPreferences.edit()
+                .putString(IdentityKeyUtil.LEGACY_PUBLIC_KEY_PREF, Base64.encodeBytes(new IdentityKey(stale.getPublicKey()).serialize()))
+                .putString(IdentityKeyUtil.LEGACY_PRIVATE_KEY_PREF, Base64.encodeBytes(stale.getPrivateKey().serialize()))
+                .commit();
+        Preferences.setActiveIdentityKeyId(context, 0);
+        Preferences.setNextIdentityKeyId(context, 0);
+        Preferences.setLocalRegistrationId(context, 0);
+        DatabaseFactory.getIdentityKeyDatabase(context).removeIdentityKey(0);
+
+        assertFalse(IdentityKeyUtil.hasIdentityKey(context));
+
+        assertNull(DatabaseFactory.getIdentityKeyDatabase(context).getIdentityKey(0));
+        assertFalse(legacyPreferences.contains(IdentityKeyUtil.LEGACY_PUBLIC_KEY_PREF));
     }
 }

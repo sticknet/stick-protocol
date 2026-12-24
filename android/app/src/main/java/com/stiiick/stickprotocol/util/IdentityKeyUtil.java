@@ -119,6 +119,10 @@ public class IdentityKeyUtil {
      * id of the record holding the same public key. When no account is active the copy is a leftover of a logout
      * (logout never removed it before 1.3.0) and is deleted without being read. If storing it fails, the copy stays
      * for the next attempt.
+     *
+     * "An account is active" is read from the registration id, not from the active identity-key id: the pre-1.3.0
+     * logout wrote 0 into the active id, the same value a never-logged-out device has for its first key, while the
+     * registration id is zero after any logout and non-zero after any initialisation.
      */
     static void migrateLegacyPreferences(@NonNull Context context) {
         SharedPreferences preferences = preferences(context);
@@ -128,7 +132,8 @@ public class IdentityKeyUtil {
         try {
             IdentityKeyDatabase database = DatabaseFactory.getIdentityKeyDatabase(context);
             int activeId = Preferences.getActiveIdentityKeyId(context);
-            if (activeId >= 0 && database.getIdentityKey(activeId) == null) {
+            boolean initialised = Preferences.getLocalRegistrationId(context) != 0;
+            if (initialised && activeId >= 0 && database.getIdentityKey(activeId) == null) {
                 String publicValue  = preferences.getString(LEGACY_PUBLIC_KEY_PREF, null);
                 String privateValue = preferences.getString(LEGACY_PRIVATE_KEY_PREF, null);
                 if (publicValue != null && privateValue != null) {

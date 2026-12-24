@@ -32,7 +32,8 @@ Changed
 - Inserts into the identity-key and sender-key tables fail loudly instead of returning -1;
   the move of a legacy sender-key row is one transaction. The identity-key copy from
   SharedPreferences is settled before a rotation, is deleted unread when no account is
-  active, and the next-id counter is kept ahead of every stored key.
+  active (judged by the registration id, since the old logout left the active id at 0), and
+  the next-id counter is kept ahead of every stored key.
 
 Added
 - Instrumented tests (`app/src/androidTest`): version-1 database upgrades with every row
