@@ -12,6 +12,7 @@ import com.stiiick.stickprotocol.util.Util;
 
 import java.io.FilterInputStream;
 import java.io.IOException;
+import java.util.Arrays;
 import java.io.InputStream;
 
 public class PaddingInputStream extends FilterInputStream {
@@ -43,6 +44,9 @@ public class PaddingInputStream extends FilterInputStream {
 
         if (paddingRemaining > 0) {
             length = Math.min(length, Util.toIntExact(paddingRemaining));
+            // The single-byte read pads with zeros; this path returned the caller's buffer untouched, so the
+            // padding was whatever the buffer held before, the plaintext bytes read just before it.
+            Arrays.fill(buffer, offset, offset + length, (byte) 0);
             paddingRemaining -= length;
             return length;
         }

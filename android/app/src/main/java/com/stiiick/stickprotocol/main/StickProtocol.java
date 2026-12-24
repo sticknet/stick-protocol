@@ -9,7 +9,7 @@ package com.stiiick.stickprotocol.main;
 
 import android.content.Context;
 import android.preference.PreferenceManager;
-import android.util.Log;
+import com.stiiick.stickprotocol.util.Log;
 
 import androidx.annotation.NonNull;
 
@@ -77,6 +77,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -99,25 +100,30 @@ import static java.lang.Long.parseLong;
  */
 
 public class StickProtocol {
-    private static Context context;
-    private static String path;
-    private static LiveRecipientCache recipientCache;
+
+    private static final String TAG = "StickProtocol";
+    private final Context context;
+    private final String path;
     private final Keychain keychain;
     private final String passwordKey;
+
+    // One recipient cache per process, on the application context. Recipient.java reaches it statically because
+    // the Signal stores have no handle on the StickProtocol instance; it exists as soon as one has been constructed.
+    private static volatile LiveRecipientCache recipientCache;
 
     /***
      * The StickProtocol constructor takes 2 arguments, the application context, and the application
      * package name as a string ("com.myOrg.myApp")
      */
     public StickProtocol(Context context, String service) {
-        StickProtocol.context = context;
-        path = context.getFilesDir().getPath();
-        keychain = new Keychain(context);
+        this.context = context.getApplicationContext();
+        this.path = this.context.getFilesDir().getPath();
+        this.keychain = new Keychain(this.context);
         this.passwordKey = service + ".password";
-    }
-
-    public static void setPathForTesting(String testPath) {
-        path = testPath;
+        Log.configure(this.context);
+        if (recipientCache == null) {
+            recipientCache = new LiveRecipientCache(this.context);
+        }
     }
 
     /****************************** START OF INITIALIZATION METHODS ******************************/
@@ -218,7 +224,7 @@ public class StickProtocol {
             PreferenceManager.getDefaultSharedPreferences(context).edit().putString("userId", userId).apply();
             return map;
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
         }
         return null;
     }
@@ -245,7 +251,7 @@ public class StickProtocol {
 
             // Store password in BlockStore/KeyStore
             HashMap<String, String> serviceMap = new HashMap();
-            serviceMap.put("service", context.getPackageName());
+            serviceMap.put("service", passwordKey);
             keychain.setGenericPassword(userId, userId, password, serviceMap);
 
 
@@ -342,7 +348,7 @@ public class StickProtocol {
                 }
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
         }
     }
 
@@ -424,7 +430,7 @@ public class StickProtocol {
             map.put("hash", Base64.encodeBytes(passwordHashBytes));
             return map;
         } catch (Argon2Exception | JSONException e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
             return null;
         }
     }
@@ -483,7 +489,7 @@ public class StickProtocol {
             );
             sessionBuilder.process(preKeyBundle);
         } catch (UntrustedIdentityException | InvalidKeyException | IOException | JSONException e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
         }
     }
 
@@ -501,7 +507,7 @@ public class StickProtocol {
             CiphertextMessage cipher = sessionCipher.encrypt(text.getBytes(StandardCharsets.UTF_8));
             return Base64.encodeBytes(cipher.serialize());
         } catch (UntrustedIdentityException e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
             return null;
         }
     }
@@ -531,7 +537,7 @@ public class StickProtocol {
         } catch (InvalidMessageException | DuplicateMessageException | LegacyMessageException
                  | UntrustedIdentityException | InvalidVersionException | InvalidKeyIdException
                  | InvalidKeyException | NoSessionException | IOException e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
             SignalProtocolStore store = new MyProtocolStore(context);
             SignalProtocolAddress signalProtocolAddress = new SignalProtocolAddress(senderId, 0);
             SessionCipher sessionCipher = new SessionCipher(store, signalProtocolAddress);
@@ -542,7 +548,7 @@ public class StickProtocol {
             } catch (DuplicateMessageException | LegacyMessageException | InvalidMessageException
                      | InvalidKeyIdException | InvalidKeyException | UntrustedIdentityException
                      | InvalidVersionException | IOException ex) {
-                ex.printStackTrace();
+                Log.e(TAG, "unexpected", ex);
             }
             if (bytes != null)
                 return new String(bytes, StandardCharsets.UTF_8);
@@ -581,7 +587,7 @@ public class StickProtocol {
             map.put("key", encryptKey);
             return map;
         } catch (InvalidKeyException | InvalidKeyIdException | JSONException e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
             return null;
         }
     }
@@ -632,7 +638,7 @@ public class StickProtocol {
                 }
             }
         } catch (InvalidMessageException | LegacyMessageException | IOException e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
         }
     }
 
@@ -656,7 +662,7 @@ public class StickProtocol {
             cipherText = groupCipher.encrypt(text.getBytes(StandardCharsets.UTF_8), isSticky);
             return Base64.encodeBytes(cipherText);
         } catch (NoSessionException | InvalidMessageException | DuplicateMessageException e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
         }
         return null;
     }
@@ -684,7 +690,7 @@ public class StickProtocol {
             return new String(decryptedCipher, StandardCharsets.UTF_8);
         } catch (LegacyMessageException | InvalidMessageException | DuplicateMessageException
                  | NoSessionException | IOException e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
         }
         return null;
     }
@@ -723,11 +729,17 @@ public class StickProtocol {
      * @return absolute path of the decrypted file
      */
     public String decryptFile(String senderId, String stickId, String filePath, String cipher, String outputPath, Boolean isSticky) {
+        return decryptFile(senderId, stickId, filePath, cipher, outputPath, isSticky, 0);
+    }
+
+    /**
+     * As above, with the plaintext size the sender recorded, so the decrypted file is cut at the real end instead of
+     * keeping the padding. Pass 0 when the size is unknown.
+     */
+    public String decryptFile(String senderId, String stickId, String filePath, String cipher, String outputPath, Boolean isSticky, long size) {
         String secret = decryptText(senderId, stickId, cipher, isSticky);
-        String path = null;
-        if (secret != null)
-            path = decryptBlob(filePath, secret, outputPath);
-        return path;
+        if (secret == null) return null;
+        return decryptBlob(filePath, secret, outputPath, size);
     }
 
     /***
@@ -760,7 +772,7 @@ public class StickProtocol {
             int step = senderKeyStore.loadSenderKey(senderKeyName).getSenderKeyState().getSenderChainKey().getIteration();
             return step;
         } catch (InvalidKeyIdException e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
             return 9999;
         }
     }
@@ -799,6 +811,17 @@ public class StickProtocol {
 
         String key = decryptStickyKey(userId, senderKey.getString("key"), senderKey.getInt("identityKeyId"));
         if (key == null) return;
+        // (32-byte chain key || 32-byte signing private key || 33-byte signing public key), Base64: 44 + 44 + 44.
+        if (key.length() != 132) {
+            throw new InvalidKeyException("sticky key material has unexpected length");
+        }
+        int keyId = senderKey.getInt("id");
+        int serverStep = senderKey.getInt("step");
+        if (localChainIsAtOrBeyond(senderKeyRecord, keyId, serverStep)) {
+            // This device already holds this chain at or past the step the server knows. Resetting to the server's
+            // step would make it re-use message keys, and with them an AES key and IV, for new plaintexts.
+            return;
+        }
         String chainKey = key.substring(0, 44);
         String signaturePrivateKey = key.substring(44, 88);
         String signaturePublicKey = key.substring(88, 132);
@@ -808,7 +831,7 @@ public class StickProtocol {
         ECKeyPair signatureKey = new ECKeyPair(senderPubKey, senderPrivKey);
 
         senderKeyRecord.setSenderKeyState(
-                senderKey.getInt("id"),
+                keyId,
                 0,
                 Base64.decode(chainKey),
                 signatureKey
@@ -822,7 +845,20 @@ public class StickProtocol {
 
         // RATCHET CHAIN
         GroupCipher groupCipher = new GroupCipher(senderKeyStore, senderKeyName);
-        groupCipher.ratchetChain(senderKey.getInt("step"));
+        groupCipher.ratchetChain(serverStep);
+    }
+
+    /**
+     * Whether the stored record already carries the chain `keyId` at an iteration at or beyond `serverStep`. The
+     * server's step is what the account's devices synchronise to; it can lag the device that last encrypted, and
+     * that device must never move its chain backwards.
+     */
+    static boolean localChainIsAtOrBeyond(SenderKeyRecord record, int keyId, int serverStep) {
+        try {
+            return record.getSenderKeyState(keyId).getSenderChainKey().getIteration() >= serverStep;
+        } catch (InvalidKeyIdException e) {
+            return false;
+        }
     }
 
     /***
@@ -961,7 +997,7 @@ public class StickProtocol {
             }
             return preKeysArray;
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
         }
         return null;
     }
@@ -1044,9 +1080,50 @@ public class StickProtocol {
             map.put("identityKeys", identityKeysArray);
             return map;
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
             return null;
         }
+    }
+
+    /**
+     * Re-encrypts every private key in the server's key bundle under a new password.
+     *
+     * Unlike {@link #reEncryptKeys(String, ProgressEvent)}, which re-encrypts the keys this device holds, this
+     * covers keys another device of the account created after this device logged in; the server refuses a password
+     * change that does not cover every stored key. `bundle` is the key bundle the server returns for the current
+     * password (`preKeys`, `signedPreKeys`, `identityKeys`, each entry with `id`, `cipher`, `salt`).
+     *
+     * @throws Exception when a cipher does not decrypt with the current password; nothing is partially returned.
+     */
+    public JSONObject reEncryptKeys(JSONObject bundle, String currentPassword, String newPassword, ProgressEvent progressEvent) throws Exception {
+        String[] groups = {"preKeys", "signedPreKeys", "identityKeys"};
+        int total = 0;
+        for (String group : groups) total += bundle.getJSONArray(group).length();
+        int progress = 0;
+        JSONObject result = new JSONObject();
+        for (String group : groups) {
+            JSONArray source = bundle.getJSONArray(group);
+            JSONArray target = new JSONArray();
+            for (int i = 0; i < source.length(); i++) {
+                JSONObject entry = source.getJSONObject(i);
+                byte[] privateKey = pbDecrypt(entry.getString("cipher"), entry.getString("salt"), currentPassword);
+                HashMap<String, String> cipherMap = pbEncrypt(privateKey, newPassword);
+                JSONObject key = new JSONObject();
+                key.put("id", entry.getInt("id"));
+                key.put("cipher", cipherMap.get("cipher"));
+                key.put("salt", cipherMap.get("salt"));
+                target.put(key);
+                progress += 1;
+                if (progressEvent != null) {
+                    JSONObject event = new JSONObject();
+                    event.put("progress", progress);
+                    event.put("total", total);
+                    progressEvent.execute(event);
+                }
+            }
+            result.put(group, target);
+        }
+        return result;
     }
 
     /****************************** END OF USER KEYS METHODS ******************************/
@@ -1113,6 +1190,10 @@ public class StickProtocol {
     public byte[] pbDecrypt(String encryptedIvText, String salt, String pass) throws Exception {
         int ivSize = 16;
         byte[] encryptedIvTextBytes = Base64.decode(encryptedIvText);
+        // IV plus at least one cipher block; anything shorter is not a ciphertext of ours.
+        if (encryptedIvTextBytes.length < ivSize + 16 || (encryptedIvTextBytes.length - ivSize) % 16 != 0) {
+            throw new IllegalArgumentException("ciphertext has unexpected length");
+        }
 
         // Extract IV.
         byte[] iv = new byte[ivSize];
@@ -1157,54 +1238,44 @@ public class StickProtocol {
      * * blob secret: (fileKey||fileHash)
      */
     public HashMap<String, String> encryptBlob(String filePath) {
-        try {
-            File file = new File(filePath);
-            InputStream is = new FileInputStream(file);
-
-            CipherFileStream cipherFileStream = CipherFile.newStreamBuilder()
-                    .withStream(is)
-                    .withLength(is.available()).build();
-
-            byte[] fileKey = Util.getSecretBytes(64);
-            byte[] fileIV = Util.getSecretBytes(16);
-            InputStream dataStream = new PaddingInputStream(cipherFileStream.getInputStream(), cipherFileStream.getLength());
-
-            ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
-            String encryptedFilePath = path + "/" + UUID.randomUUID().toString();
-            File encryptedFile = new File(encryptedFilePath);
-            DigestingOutputStream outputStream = new CipherOutputStreamFactory(fileKey, fileIV).createFor(byteArrayOutputStream);
-            byte[] buffer = new byte[4096];
-            int read;
-            while ((read = dataStream.read(buffer, 0, buffer.length)) != -1) {
-                outputStream.write(buffer, 0, read);
-            }
-
-            byteArrayOutputStream.flush();
-            byteArrayOutputStream.close();
-            outputStream.flush();
-            outputStream.close();
-
-
-            FileOutputStream fos = new FileOutputStream(encryptedFile);
-            fos.write(byteArrayOutputStream.toByteArray());
-            fos.flush();
-            fos.close();
-
-            byte[] digest = outputStream.getTransmittedDigest();
+        File file = new File(filePath);
+        String encryptedFilePath = path + "/" + UUID.randomUUID().toString();
+        File encryptedFile = new File(encryptedFilePath);
+        byte[] fileKey = Util.getSecretBytes(64);
+        byte[] fileIV = Util.getSecretBytes(16);
+        // Streamed from file to file: the plaintext is never held in memory, and the cipher stream is flushed and
+        // closed before anything else so its final block and MAC reach the file.
+        try (InputStream plaintext = new PaddingInputStream(new FileInputStream(file), file.length());
+             DigestingOutputStream ciphertext = new CipherOutputStreamFactory(fileKey, fileIV).createFor(new FileOutputStream(encryptedFile))) {
+            // Not Util.copy: it closes both streams, and the cipher stream must still be open for the flush that
+            // writes the final block and the MAC.
+            transfer(plaintext, ciphertext);
+            ciphertext.flush();
+            byte[] digest = ciphertext.getTransmittedDigest();
             String secret = Base64.encodeBytes(fileKey) + Base64.encodeBytes(digest);
             HashMap<String, String> map = new HashMap<>();
             map.put("uri", "file://" + encryptedFilePath);
             map.put("secret", secret);
             return map;
-
         } catch (IOException e) {
-            e.printStackTrace();
+            Log.e(TAG, "encryptBlob", e);
+            //noinspection ResultOfMethodCallIgnored
+            encryptedFile.delete();
+            return null;
         }
-        return null;
+    }
+
+    private static void transfer(InputStream in, OutputStream out) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            out.write(buffer, 0, read);
+        }
     }
 
     /***
-     * This method is used to decrypt blob files
+     * This method is used to decrypt blob files. The output keeps the padding added at encryption; use the
+     * overload with the plaintext size to cut it.
      *
      * @param filePath - path of the file to be decrypted
      * @param secret - (fileKey||fileHash)
@@ -1212,31 +1283,36 @@ public class StickProtocol {
      * @return absolute path of the decrypted file
      */
     public String decryptBlob(String filePath, String secret, String outputPath) {
+        return decryptBlob(filePath, secret, outputPath, 0);
+    }
+
+    /**
+     * Decrypts a blob file, verifying its MAC first, and writes exactly `size` plaintext bytes when `size` is
+     * positive. The encrypted file holds the plaintext padded to a bucket size; a decryption that does not know the
+     * size returns the padding too, which is what the overload without `size` does.
+     */
+    public String decryptBlob(String filePath, String secret, String outputPath, long size) {
+        // (64-byte key || 32-byte digest), both Base64: 88 + 44 characters. Anything else is not a secret of ours.
+        if (secret == null || secret.length() != 132) {
+            Log.e(TAG, "decryptBlob: secret has unexpected length");
+            return null;
+        }
         File file = new File(filePath);
+        File outputFile = new File(outputPath);
         try {
-            String key = secret.substring(0, 88);
-            String digest = secret.substring(88);
-            InputStream inputStream = CipherInputStream.createForFile(file, file.length(), Base64.decode(key), Base64.decode(digest));
-            File outputFile = new File(outputPath);
-            byte[] buffer = new byte[8192];
-            int read;
-            long total = 0;
-            ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
-            while ((read = inputStream.read(buffer, 0, buffer.length)) != -1) {
-                byteArrayOutputStream.write(buffer, 0, read);
-                total += read;
+            byte[] key = Base64.decode(secret.substring(0, 88));
+            byte[] digest = Base64.decode(secret.substring(88));
+            try (InputStream plaintext = CipherInputStream.createForFile(file, Math.max(size, 0), key, digest);
+                 OutputStream output = new FileOutputStream(outputFile)) {
+                transfer(plaintext, output);
             }
-            FileOutputStream fileOutputStream = new FileOutputStream(outputFile);
-            fileOutputStream.write(byteArrayOutputStream.toByteArray());
-            fileOutputStream.flush();
-            fileOutputStream.close();
-            byteArrayOutputStream.flush();
-            byteArrayOutputStream.close();
             return "file://" + outputPath;
         } catch (IOException | InvalidMessageException e) {
-            e.printStackTrace();
+            Log.e(TAG, "decryptBlob", e);
+            //noinspection ResultOfMethodCallIgnored
+            outputFile.delete();
+            return null;
         }
-        return null;
     }
 
     /****************************** END OF FILE ENCRYPTION METHODS ******************************/
@@ -1271,11 +1347,14 @@ public class StickProtocol {
      * @return absolute path of the decrypted file
      */
     public String decryptFilePairwise(String senderId, String filePath, String cipher, String outputPath) {
+        return decryptFilePairwise(senderId, filePath, cipher, outputPath, 0);
+    }
+
+    /** As above, with the plaintext size so the decrypted file is cut at the real end. Pass 0 when unknown. */
+    public String decryptFilePairwise(String senderId, String filePath, String cipher, String outputPath, long size) {
         String secret = decryptTextPairwise(senderId, false, cipher);
-        String path = null;
-        if (secret != null)
-            path = decryptBlob(filePath, secret, outputPath);
-        return path;
+        if (secret == null) return null;
+        return decryptBlob(filePath, secret, outputPath, size);
     }
 
     /***
@@ -1311,7 +1390,7 @@ public class StickProtocol {
                 }
             }
         } catch (InvalidMessageException | LegacyMessageException | IOException e) {
-            e.printStackTrace();
+            Log.e(TAG, "unexpected", e);
         }
     }
 
@@ -1355,12 +1434,13 @@ public class StickProtocol {
     /***
      * A helper method needed by Recipient.java class
      */
-    public static synchronized @NonNull
+    public static @NonNull
     LiveRecipientCache getRecipientCache() {
-        if (recipientCache == null) {
-            recipientCache = new LiveRecipientCache(context);
+        LiveRecipientCache cache = recipientCache;
+        if (cache == null) {
+            throw new IllegalStateException("StickProtocol has not been constructed in this process");
         }
-        return recipientCache;
+        return cache;
     }
 
     /****************************** END OF UTILITY METHODS ******************************/

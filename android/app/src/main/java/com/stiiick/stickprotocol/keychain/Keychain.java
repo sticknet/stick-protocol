@@ -10,7 +10,7 @@ package com.stiiick.stickprotocol.keychain;
 import android.content.Context;
 import android.os.Build;
 import android.text.TextUtils;
-import android.util.Log;
+import com.stiiick.stickprotocol.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
