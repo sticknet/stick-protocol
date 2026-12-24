@@ -42,6 +42,19 @@ public class SP {
         return userId + "-password"
     }
 
+    /// Stores the password, replacing any existing item: SimpleKeychain updates only the value of an item that is
+    /// already there, so without the delete an item written before 1.3.0 would keep its old accessibility class.
+    private func storePassword(_ password: String, for userId: String) {
+        let keychain = passwordKeychain()
+        let key = passwordKey(userId)
+        try? keychain.deleteItem(forKey: key)
+        do {
+            try keychain.set(password, forKey: key)
+        } catch {
+            spLog("password not stored in the Keychain: \(error)")
+        }
+    }
+
     private func encryptionManager() throws -> EncryptionManager {
         return try EncryptionManager(accessGroup: accessGroup, databaseConnection: db.newConnection())
     }
@@ -75,11 +88,7 @@ public class SP {
      *                          * password salt
      */
     public func initialize(userId: String, password: String, progressEvent: (([String: Any]) -> Void)?) -> [String: Any] {
-        do {
-            try passwordKeychain().set(password, forKey: passwordKey(userId))
-        } catch {
-            spLog("initialize: password not stored in the Keychain: \(error)")
-        }
+        storePassword(password, for: userId)
         do {
             let passwordSalt = try PasswordCrypto.randomBytes(PasswordCrypto.saltLength)
             let passwordHash = try PasswordCrypto.passwordHash(password: password, salt: passwordSalt)
@@ -179,11 +188,7 @@ public class SP {
         let senderKeys = bundle["senderKeys"] as? [[String: Any]] ?? []
 
         defaults.set(userId, forKey: SPDefaultsKey.userId)
-        do {
-            try passwordKeychain().set(password, forKey: passwordKey(userId))
-        } catch {
-            spLog("reInitialize: password not stored in the Keychain: \(error)")
-        }
+        storePassword(password, for: userId)
         do {
             let manager = try encryptionManager()
             guard let keyHelper = manager.keyHelper() else { throw SPError.storage("no key helper") }
