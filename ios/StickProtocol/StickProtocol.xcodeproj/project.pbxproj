@@ -147,8 +147,12 @@
 		07DB3D5D261197A700237665 /* group_cipher.c in Sources */ = {isa = PBXBuildFile; fileRef = 07DB3D59261197A700237665 /* group_cipher.c */; };
 		07DB3D5E261197A700237665 /* group_cipher.h in Headers */ = {isa = PBXBuildFile; fileRef = 07DB3D5A261197A700237665 /* group_cipher.h */; };
 		07DB3DA42611A33300237665 /* README.txt in Resources */ = {isa = PBXBuildFile; fileRef = 07DB3DA32611A33300237665 /* README.txt */; };
-		27D778BD03A97D9DF5DE3060 /* libPods-StickProtocol-StickProtocolTests.a in Frameworks */ = {isa = PBXBuildFile; fileRef = E20E9D6B5C5482BCC0874084 /* libPods-StickProtocol-StickProtocolTests.a */; };
-		804DF7E58081AA3FD2E9CC84 /* libPods-StickProtocol.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 11D5801E69A435819D6C4C0E /* libPods-StickProtocol.a */; };
+		0CD4F6D638AFAE20310AFB47 /* libPods-Shared-StickProtocol.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 3D87A93F6FDDCCDB6E5BC048 /* libPods-Shared-StickProtocol.a */; };
+		1D124E49DD24FB1DBCAE9611 /* libPods-Shared-StickProtocol-StickProtocolTests.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 38F840DC74F42881CAF3F6E2 /* libPods-Shared-StickProtocol-StickProtocolTests.a */; };
+		37A215182EA5DA47F0BCBCE2 /* StickProtocolDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BB7212D20A7593A8621BAD1 /* StickProtocolDatabase.swift */; };
+		49AE123CDEFCEFD16F71379D /* StickProtocolDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BB7212D20A7593A8621BAD1 /* StickProtocolDatabase.swift */; };
+		883340DDA4C0EB2ADD2461E5 /* StickProtocolDatabaseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D518144B932385C253129161 /* StickProtocolDatabaseTests.swift */; };
+		D4942D19AA0EE95AC2114EEB /* libPods-Shared-StickProtocolDatabaseTests.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 691D9E5464550AF4B05136E4 /* libPods-Shared-StickProtocolDatabaseTests.a */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -162,6 +166,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		005DBE2EF42DF0022392C50D /* Pods-StickProtocolDatabaseTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-StickProtocolDatabaseTests.release.xcconfig"; path = "Target Support Files/Pods-StickProtocolDatabaseTests/Pods-StickProtocolDatabaseTests.release.xcconfig"; sourceTree = "<group>"; };
 		07100FBF2607262A00CD0E47 /* StickProtocol.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = StickProtocol.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		07100FC82607262A00CD0E47 /* StickProtocolTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = StickProtocolTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		07101764260741D900CD0E47 /* StorageManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = StorageManager.swift; sourceTree = "<group>"; };
@@ -269,11 +274,22 @@
 		07DB3D59261197A700237665 /* group_cipher.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = group_cipher.c; sourceTree = "<group>"; };
 		07DB3D5A261197A700237665 /* group_cipher.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = group_cipher.h; sourceTree = "<group>"; };
 		07DB3DA32611A33300237665 /* README.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = README.txt; sourceTree = "<group>"; };
-		11D5801E69A435819D6C4C0E /* libPods-StickProtocol.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-StickProtocol.a"; sourceTree = BUILT_PRODUCTS_DIR; };
+		14F113244B1A7848F43C0DEC /* Pods-StickProtocolDatabaseTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-StickProtocolDatabaseTests.debug.xcconfig"; path = "Target Support Files/Pods-StickProtocolDatabaseTests/Pods-StickProtocolDatabaseTests.debug.xcconfig"; sourceTree = "<group>"; };
+		1EE77781C72F584B417ED375 /* Pods-Shared-StickProtocolDatabaseTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Shared-StickProtocolDatabaseTests.release.xcconfig"; path = "Target Support Files/Pods-Shared-StickProtocolDatabaseTests/Pods-Shared-StickProtocolDatabaseTests.release.xcconfig"; sourceTree = "<group>"; };
+		38F840DC74F42881CAF3F6E2 /* libPods-Shared-StickProtocol-StickProtocolTests.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-Shared-StickProtocol-StickProtocolTests.a"; sourceTree = BUILT_PRODUCTS_DIR; };
+		3D87A93F6FDDCCDB6E5BC048 /* libPods-Shared-StickProtocol.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-Shared-StickProtocol.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		480B013D7D38AF279D597F4E /* Pods-StickProtocol.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-StickProtocol.debug.xcconfig"; path = "Target Support Files/Pods-StickProtocol/Pods-StickProtocol.debug.xcconfig"; sourceTree = "<group>"; };
+		4A25AA8844F8DD34F717D0B6 /* Pods-Shared-StickProtocol.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Shared-StickProtocol.release.xcconfig"; path = "Target Support Files/Pods-Shared-StickProtocol/Pods-Shared-StickProtocol.release.xcconfig"; sourceTree = "<group>"; };
+		4BB7212D20A7593A8621BAD1 /* StickProtocolDatabase.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StickProtocolDatabase.swift; sourceTree = "<group>"; };
 		52665AA51DCE22BE382488C8 /* Pods-StickProtocol-StickProtocolTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-StickProtocol-StickProtocolTests.debug.xcconfig"; path = "Target Support Files/Pods-StickProtocol-StickProtocolTests/Pods-StickProtocol-StickProtocolTests.debug.xcconfig"; sourceTree = "<group>"; };
+		691D9E5464550AF4B05136E4 /* libPods-Shared-StickProtocolDatabaseTests.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-Shared-StickProtocolDatabaseTests.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		6B35F7AC4594F4E0AADA3578 /* Pods-StickProtocol.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-StickProtocol.release.xcconfig"; path = "Target Support Files/Pods-StickProtocol/Pods-StickProtocol.release.xcconfig"; sourceTree = "<group>"; };
-		E20E9D6B5C5482BCC0874084 /* libPods-StickProtocol-StickProtocolTests.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-StickProtocol-StickProtocolTests.a"; sourceTree = BUILT_PRODUCTS_DIR; };
+		6B812BCD5A20529569FD2560 /* Pods-Shared-StickProtocol-StickProtocolTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Shared-StickProtocol-StickProtocolTests.debug.xcconfig"; path = "Target Support Files/Pods-Shared-StickProtocol-StickProtocolTests/Pods-Shared-StickProtocol-StickProtocolTests.debug.xcconfig"; sourceTree = "<group>"; };
+		73209F0C597EF14DFD45757C /* Pods-Shared-StickProtocol-StickProtocolTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Shared-StickProtocol-StickProtocolTests.release.xcconfig"; path = "Target Support Files/Pods-Shared-StickProtocol-StickProtocolTests/Pods-Shared-StickProtocol-StickProtocolTests.release.xcconfig"; sourceTree = "<group>"; };
+		755C6804FF4F34DE0F8B0BC3 /* StickProtocolDatabaseTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = StickProtocolDatabaseTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C63711E228F9DF7EDA59DCE3 /* Pods-Shared-StickProtocol.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Shared-StickProtocol.debug.xcconfig"; path = "Target Support Files/Pods-Shared-StickProtocol/Pods-Shared-StickProtocol.debug.xcconfig"; sourceTree = "<group>"; };
+		D518144B932385C253129161 /* StickProtocolDatabaseTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StickProtocolDatabaseTests.swift; sourceTree = "<group>"; };
+		DFAFDBBD5B90198A408D68DA /* Pods-Shared-StickProtocolDatabaseTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Shared-StickProtocolDatabaseTests.debug.xcconfig"; path = "Target Support Files/Pods-Shared-StickProtocolDatabaseTests/Pods-Shared-StickProtocolDatabaseTests.debug.xcconfig"; sourceTree = "<group>"; };
 		F9F1F7861AC50EC78A7DF5B0 /* Pods-StickProtocol-StickProtocolTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-StickProtocol-StickProtocolTests.release.xcconfig"; path = "Target Support Files/Pods-StickProtocol-StickProtocolTests/Pods-StickProtocol-StickProtocolTests.release.xcconfig"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -282,7 +298,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				804DF7E58081AA3FD2E9CC84 /* libPods-StickProtocol.a in Frameworks */,
+				0CD4F6D638AFAE20310AFB47 /* libPods-Shared-StickProtocol.a in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -291,7 +307,15 @@
 			buildActionMask = 2147483647;
 			files = (
 				07100FC92607262A00CD0E47 /* StickProtocol.framework in Frameworks */,
-				27D778BD03A97D9DF5DE3060 /* libPods-StickProtocol-StickProtocolTests.a in Frameworks */,
+				1D124E49DD24FB1DBCAE9611 /* libPods-Shared-StickProtocol-StickProtocolTests.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		6C87CACEA4D0B42168567B12 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D4942D19AA0EE95AC2114EEB /* libPods-Shared-StickProtocolDatabaseTests.a in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -305,6 +329,7 @@
 				07100FC02607262A00CD0E47 /* Products */,
 				741EF2C16ECE300B8457D45C /* Pods */,
 				17DB993732A2C09AFF2B5521 /* Frameworks */,
+				E9A0E0305365098AA9DBAA57 /* StickProtocolDatabaseTests */,
 			);
 			sourceTree = "<group>";
 		};
@@ -313,6 +338,7 @@
 			children = (
 				07100FBF2607262A00CD0E47 /* StickProtocol.framework */,
 				07100FC82607262A00CD0E47 /* StickProtocolTests.xctest */,
+				755C6804FF4F34DE0F8B0BC3 /* StickProtocolDatabaseTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -330,6 +356,7 @@
 				07101766260741D900CD0E47 /* SPObjects */,
 				07FEE4EA261325D100BD32FD /* Main */,
 				071018A22607465E00CD0E47 /* Info.plist */,
+				43544F58671D0D47ADA4FC46 /* Database */,
 			);
 			path = StickProtocol;
 			sourceTree = "<group>";
@@ -504,10 +531,21 @@
 			children = (
 				071026A32607BD2000CD0E47 /* CocoaLumberjack.framework */,
 				0710269C2607BCF800CD0E47 /* CocoaLumberjack.framework */,
-				11D5801E69A435819D6C4C0E /* libPods-StickProtocol.a */,
-				E20E9D6B5C5482BCC0874084 /* libPods-StickProtocol-StickProtocolTests.a */,
+				B0F8BD6CF64CA0F880BCA9C4 /* iOS */,
+				3D87A93F6FDDCCDB6E5BC048 /* libPods-Shared-StickProtocol.a */,
+				38F840DC74F42881CAF3F6E2 /* libPods-Shared-StickProtocol-StickProtocolTests.a */,
+				691D9E5464550AF4B05136E4 /* libPods-Shared-StickProtocolDatabaseTests.a */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		43544F58671D0D47ADA4FC46 /* Database */ = {
+			isa = PBXGroup;
+			children = (
+				4BB7212D20A7593A8621BAD1 /* StickProtocolDatabase.swift */,
+			);
+			name = Database;
+			path = Database;
 			sourceTree = "<group>";
 		};
 		741EF2C16ECE300B8457D45C /* Pods */ = {
@@ -517,8 +555,32 @@
 				6B35F7AC4594F4E0AADA3578 /* Pods-StickProtocol.release.xcconfig */,
 				52665AA51DCE22BE382488C8 /* Pods-StickProtocol-StickProtocolTests.debug.xcconfig */,
 				F9F1F7861AC50EC78A7DF5B0 /* Pods-StickProtocol-StickProtocolTests.release.xcconfig */,
+				005DBE2EF42DF0022392C50D /* Pods-StickProtocolDatabaseTests.release.xcconfig */,
+				14F113244B1A7848F43C0DEC /* Pods-StickProtocolDatabaseTests.debug.xcconfig */,
+				C63711E228F9DF7EDA59DCE3 /* Pods-Shared-StickProtocol.debug.xcconfig */,
+				4A25AA8844F8DD34F717D0B6 /* Pods-Shared-StickProtocol.release.xcconfig */,
+				6B812BCD5A20529569FD2560 /* Pods-Shared-StickProtocol-StickProtocolTests.debug.xcconfig */,
+				73209F0C597EF14DFD45757C /* Pods-Shared-StickProtocol-StickProtocolTests.release.xcconfig */,
+				1EE77781C72F584B417ED375 /* Pods-Shared-StickProtocolDatabaseTests.release.xcconfig */,
+				DFAFDBBD5B90198A408D68DA /* Pods-Shared-StickProtocolDatabaseTests.debug.xcconfig */,
 			);
 			path = Pods;
+			sourceTree = "<group>";
+		};
+		B0F8BD6CF64CA0F880BCA9C4 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			name = iOS;
+			sourceTree = "<group>";
+		};
+		E9A0E0305365098AA9DBAA57 /* StickProtocolDatabaseTests */ = {
+			isa = PBXGroup;
+			children = (
+				D518144B932385C253129161 /* StickProtocolDatabaseTests.swift */,
+			);
+			name = StickProtocolDatabaseTests;
+			path = StickProtocolDatabaseTests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -636,6 +698,25 @@
 			productReference = 07100FC82607262A00CD0E47 /* StickProtocolTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		A5C175FAD8FF5408DB7B4493 /* StickProtocolDatabaseTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B370CCA3D187BA99F6373C9E /* Build configuration list for PBXNativeTarget "StickProtocolDatabaseTests" */;
+			buildPhases = (
+				FCF9BB0FC53E6229602C5150 /* [CP] Check Pods Manifest.lock */,
+				2EF806A0C2DB43ABC1212ABD /* Sources */,
+				6C87CACEA4D0B42168567B12 /* Frameworks */,
+				4088E8D25BBE6FE2B91A0854 /* Resources */,
+				D71C2460B3FC64A3322FCB4E /* [CP] Copy Pods Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = StickProtocolDatabaseTests;
+			productName = StickProtocolDatabaseTests;
+			productReference = 755C6804FF4F34DE0F8B0BC3 /* StickProtocolDatabaseTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -669,6 +750,7 @@
 			targets = (
 				07100FBE2607262A00CD0E47 /* StickProtocol */,
 				07100FC72607262A00CD0E47 /* StickProtocolTests */,
+				A5C175FAD8FF5408DB7B4493 /* StickProtocolDatabaseTests */,
 			);
 		};
 /* End PBXProject section */
@@ -689,6 +771,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		4088E8D25BBE6FE2B91A0854 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -698,15 +787,15 @@
 			files = (
 			);
 			inputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-StickProtocol/Pods-StickProtocol-resources-${CONFIGURATION}-input-files.xcfilelist",
+				"${PODS_ROOT}/Target Support Files/Pods-Shared-StickProtocol/Pods-Shared-StickProtocol-resources-${CONFIGURATION}-input-files.xcfilelist",
 			);
 			name = "[CP] Copy Pods Resources";
 			outputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-StickProtocol/Pods-StickProtocol-resources-${CONFIGURATION}-output-files.xcfilelist",
+				"${PODS_ROOT}/Target Support Files/Pods-Shared-StickProtocol/Pods-Shared-StickProtocol-resources-${CONFIGURATION}-output-files.xcfilelist",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-StickProtocol/Pods-StickProtocol-resources.sh\"\n";
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Shared-StickProtocol/Pods-Shared-StickProtocol-resources.sh\"\n";
 			showEnvVarsInLog = 0;
 		};
 		1757227F96CFDBF546EDA80B /* [CP] Check Pods Manifest.lock */ = {
@@ -724,7 +813,7 @@
 			outputFileListPaths = (
 			);
 			outputPaths = (
-				"$(DERIVED_FILE_DIR)/Pods-StickProtocol-checkManifestLockResult.txt",
+				"$(DERIVED_FILE_DIR)/Pods-Shared-StickProtocol-checkManifestLockResult.txt",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -737,15 +826,15 @@
 			files = (
 			);
 			inputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-StickProtocol-StickProtocolTests/Pods-StickProtocol-StickProtocolTests-resources-${CONFIGURATION}-input-files.xcfilelist",
+				"${PODS_ROOT}/Target Support Files/Pods-Shared-StickProtocol-StickProtocolTests/Pods-Shared-StickProtocol-StickProtocolTests-resources-${CONFIGURATION}-input-files.xcfilelist",
 			);
 			name = "[CP] Copy Pods Resources";
 			outputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-StickProtocol-StickProtocolTests/Pods-StickProtocol-StickProtocolTests-resources-${CONFIGURATION}-output-files.xcfilelist",
+				"${PODS_ROOT}/Target Support Files/Pods-Shared-StickProtocol-StickProtocolTests/Pods-Shared-StickProtocol-StickProtocolTests-resources-${CONFIGURATION}-output-files.xcfilelist",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-StickProtocol-StickProtocolTests/Pods-StickProtocol-StickProtocolTests-resources.sh\"\n";
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Shared-StickProtocol-StickProtocolTests/Pods-Shared-StickProtocol-StickProtocolTests-resources.sh\"\n";
 			showEnvVarsInLog = 0;
 		};
 		7C19E80DDA4ECADF12379673 /* [CP] Check Pods Manifest.lock */ = {
@@ -763,11 +852,28 @@
 			outputFileListPaths = (
 			);
 			outputPaths = (
-				"$(DERIVED_FILE_DIR)/Pods-StickProtocol-StickProtocolTests-checkManifestLockResult.txt",
+				"$(DERIVED_FILE_DIR)/Pods-Shared-StickProtocol-StickProtocolTests-checkManifestLockResult.txt",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+			showEnvVarsInLog = 0;
+		};
+		D71C2460B3FC64A3322FCB4E /* [CP] Copy Pods Resources */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-Shared-StickProtocolDatabaseTests/Pods-Shared-StickProtocolDatabaseTests-resources-${CONFIGURATION}-input-files.xcfilelist",
+			);
+			name = "[CP] Copy Pods Resources";
+			outputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-Shared-StickProtocolDatabaseTests/Pods-Shared-StickProtocolDatabaseTests-resources-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Shared-StickProtocolDatabaseTests/Pods-Shared-StickProtocolDatabaseTests-resources.sh\"\n";
 			showEnvVarsInLog = 0;
 		};
 		E386FEBEA182995FE67E6BF5 /* [CP] Embed Pods Frameworks */ = {
@@ -776,15 +882,37 @@
 			files = (
 			);
 			inputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-StickProtocol-StickProtocolTests/Pods-StickProtocol-StickProtocolTests-frameworks-${CONFIGURATION}-input-files.xcfilelist",
+				"${PODS_ROOT}/Target Support Files/Pods-Shared-StickProtocol-StickProtocolTests/Pods-Shared-StickProtocol-StickProtocolTests-frameworks-${CONFIGURATION}-input-files.xcfilelist",
 			);
 			name = "[CP] Embed Pods Frameworks";
 			outputFileListPaths = (
-				"${PODS_ROOT}/Target Support Files/Pods-StickProtocol-StickProtocolTests/Pods-StickProtocol-StickProtocolTests-frameworks-${CONFIGURATION}-output-files.xcfilelist",
+				"${PODS_ROOT}/Target Support Files/Pods-Shared-StickProtocol-StickProtocolTests/Pods-Shared-StickProtocol-StickProtocolTests-frameworks-${CONFIGURATION}-output-files.xcfilelist",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-StickProtocol-StickProtocolTests/Pods-StickProtocol-StickProtocolTests-frameworks.sh\"\n";
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Shared-StickProtocol-StickProtocolTests/Pods-Shared-StickProtocol-StickProtocolTests-frameworks.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
+		FCF9BB0FC53E6229602C5150 /* [CP] Check Pods Manifest.lock */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
+				"${PODS_ROOT}/Manifest.lock",
+			);
+			name = "[CP] Check Pods Manifest.lock";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Pods-Shared-StickProtocolDatabaseTests-checkManifestLockResult.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
 			showEnvVarsInLog = 0;
 		};
 /* End PBXShellScriptBuildPhase section */
@@ -834,6 +962,7 @@
 				071017E9260741D900CD0E47 /* CommonCryptoProvider.m in Sources */,
 				07DB3D5C261197A700237665 /* sender_key_state.c in Sources */,
 				071017D4260741D900CD0E47 /* SPPreKey.m in Sources */,
+				49AE123CDEFCEFD16F71379D /* StickProtocolDatabase.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -878,6 +1007,15 @@
 				071017D1260741D900CD0E47 /* StorageManager.swift in Sources */,
 				071017E2260741D900CD0E47 /* SPSenderKey.m in Sources */,
 				07101817260741D900CD0E47 /* KeyPair.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2EF806A0C2DB43ABC1212ABD /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				883340DDA4C0EB2ADD2461E5 /* StickProtocolDatabaseTests.swift in Sources */,
+				37A215182EA5DA47F0BCBCE2 /* StickProtocolDatabase.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -947,7 +1085,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 12;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -1010,7 +1148,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 12;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -1027,7 +1165,7 @@
 		};
 		07100FD42607262A00CD0E47 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 480B013D7D38AF279D597F4E /* Pods-StickProtocol.debug.xcconfig */;
+			baseConfigurationReference = C63711E228F9DF7EDA59DCE3 /* Pods-Shared-StickProtocol.debug.xcconfig */;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO;
 				BUILD_LIBRARY_FOR_DISTRIBUTION = YES;
@@ -1043,7 +1181,7 @@
 				"EXCLUDED_SOURCE_FILE_NAMES[arch=*]" = "StickProtocol/Internal/*";
 				INFOPLIST_FILE = StickProtocol/Info.plist;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
-				IPHONEOS_DEPLOYMENT_TARGET = 12.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1066,7 +1204,7 @@
 		};
 		07100FD52607262A00CD0E47 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 6B35F7AC4594F4E0AADA3578 /* Pods-StickProtocol.release.xcconfig */;
+			baseConfigurationReference = 4A25AA8844F8DD34F717D0B6 /* Pods-Shared-StickProtocol.release.xcconfig */;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO;
 				BUILD_LIBRARY_FOR_DISTRIBUTION = YES;
@@ -1082,7 +1220,7 @@
 				"EXCLUDED_SOURCE_FILE_NAMES[arch=*]" = "StickProtocol/Internal/*";
 				INFOPLIST_FILE = StickProtocol/Info.plist;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
-				IPHONEOS_DEPLOYMENT_TARGET = 12.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1104,12 +1242,13 @@
 		};
 		07100FD72607262A00CD0E47 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 52665AA51DCE22BE382488C8 /* Pods-StickProtocol-StickProtocolTests.debug.xcconfig */;
+			baseConfigurationReference = 6B812BCD5A20529569FD2560 /* Pods-Shared-StickProtocol-StickProtocolTests.debug.xcconfig */;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 88J4C462WP;
 				INFOPLIST_FILE = StickProtocolTests/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1124,12 +1263,13 @@
 		};
 		07100FD82607262A00CD0E47 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = F9F1F7861AC50EC78A7DF5B0 /* Pods-StickProtocol-StickProtocolTests.release.xcconfig */;
+			baseConfigurationReference = 73209F0C597EF14DFD45757C /* Pods-Shared-StickProtocol-StickProtocolTests.release.xcconfig */;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 88J4C462WP;
 				INFOPLIST_FILE = StickProtocolTests/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1139,6 +1279,37 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		9D5D1C24DC769ADC0B55AF13 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = DFAFDBBD5B90198A408D68DA /* Pods-Shared-StickProtocolDatabaseTests.debug.xcconfig */;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				PRODUCT_BUNDLE_IDENTIFIER = org.sticknet.StickProtocolDatabaseTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		AA116A010FE2F58D8D5279A8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 1EE77781C72F584B417ED375 /* Pods-Shared-StickProtocolDatabaseTests.release.xcconfig */;
+			buildSettings = {
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				PRODUCT_BUNDLE_IDENTIFIER = org.sticknet.StickProtocolDatabaseTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "";
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
 		};
@@ -1168,6 +1339,15 @@
 			buildConfigurations = (
 				07100FD72607262A00CD0E47 /* Debug */,
 				07100FD82607262A00CD0E47 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B370CCA3D187BA99F6373C9E /* Build configuration list for PBXNativeTarget "StickProtocolDatabaseTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA116A010FE2F58D8D5279A8 /* Release */,
+				9D5D1C24DC769ADC0B55AF13 /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

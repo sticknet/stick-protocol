@@ -37,14 +37,25 @@ pod 'YapDatabase/SQLCipher', :git => 'https://github.com/signalapp/YapDatabase.g
 pod 'Mantle', :modular_headers => true
 ```
 
-4. Copy the `stick-protocol/ios/StickProtocol/DatabaseSetup` directory into your project.
+4. Copy the `stick-protocol/ios/StickProtocol/DatabaseSetup` directory into your project. It opens the key
+   database through `StickProtocolDatabase`, which encrypts it at rest: a random 256-bit key is kept in the Keychain
+   (`afterFirstUnlockThisDeviceOnly`, not synchronisable, in your app-group access group), a database left in plain
+   SQLite by a version before 1.3.0 is encrypted in place on the first open, and the database files are excluded from
+   backups. Your app needs the `group.<bundle id>` app group, and the same app group as a Keychain access group.
+
+   The library and its dependencies build for iOS 15 and later. If an app extension of yours also opens the
+   database, pass `multiProcess: true` in every process so YapDatabase invalidates its caches across processes.
+
+   `StickProtocolDatabase.openOrReset` returns `didReset: true` when the file was encrypted but its key was gone
+   (a device migration or a keychain reset): the old file has been deleted and your app must send the user to login,
+   which restores their keys from the server backup. Never open the database with a plain `YapDatabase(path:)` again:
+   SQLCipher would refuse the encrypted file.
 
 5. Add the following to your bridging header:
 
 ```
 #import <YapDatabase/YapDatabase.h>
 #import <CommonCrypto/CommonHMAC.h>
-#import "DatabaseSetup.h"
 #import "CommonCryptoProvider.h"
 #import "SignalAddress.h"
 #import "SignalCiphertext.h"
@@ -82,30 +93,19 @@ pod 'Mantle', :modular_headers => true
 #import "argon2.h"
 ```
 
-6. Add the following to your AppDelegate.mm file:
+6. Open the database once at launch and hand it to `StickProtocol`:
 
-```
-#import "DatabaseSetup.h"
-#import <YapDatabase/YapDatabase.h>
-.
-.
-.
-@synthesize database = database;
-
-- (id)init
-{
-  if ((self = [super init]))
-  {
-    TheAppDelegate = self;
-  }
-  return self;
+```swift
+let (database, didReset) = try DatabaseSetup.setupDatabase(bundleId: Bundle.main.bundleIdentifier!)
+if didReset {
+    // the key database could not be read and was recreated: route the user to login
 }
-
-- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions
-{
-  database = [DatabaseSetup setupDatabaseWithBundleId:[[NSBundle mainBundle] bundleIdentifier]];
-  .....
+let stickProtocol = StickProtocol(service: Bundle.main.bundleIdentifier!,
+                                  accessGroup: "group." + Bundle.main.bundleIdentifier!,
+                                  db: database)
 ```
+
+From Objective-C the same call is `[StickProtocolDatabase openWithAppGroup:keychainService:error:]`.
 
 Now your app should compile and run successfully, and you should be able to follow
 the <a href="https://www.sticknet.org/stick-protocol/usage-documentation">usage documentation</a>.,
