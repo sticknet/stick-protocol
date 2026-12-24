@@ -105,6 +105,12 @@ public class FileCryptoTest {
         }
         assertNull(stickProtocol.decryptBlob(encrypted.getPath(), result.get("secret"), out.getPath(), 5000));
         assertFalse("no partial plaintext is left behind", out.exists());
+
+        // A refused decryption never touches whatever already sits at the output path.
+        Files.write(out.toPath(), new byte[]{9, 9, 9});
+        assertNull(stickProtocol.decryptBlob(encrypted.getPath(), result.get("secret"), out.getPath(), 5000));
+        assertArrayEquals(new byte[]{9, 9, 9}, Files.readAllBytes(out.toPath()));
+        assertTrue(out.delete());
     }
 
     @Test

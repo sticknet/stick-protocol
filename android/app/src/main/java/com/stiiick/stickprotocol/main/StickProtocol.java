@@ -121,8 +121,10 @@ public class StickProtocol {
         this.keychain = new Keychain(this.context);
         this.passwordKey = service + ".password";
         Log.configure(this.context);
-        if (recipientCache == null) {
-            recipientCache = new LiveRecipientCache(this.context);
+        synchronized (StickProtocol.class) {
+            if (recipientCache == null) {
+                recipientCache = new LiveRecipientCache(this.context);
+            }
         }
     }
 
@@ -809,18 +811,19 @@ public class StickProtocol {
         SenderKeyStore senderKeyStore = new MySenderKeyStore(context);
         SenderKeyRecord senderKeyRecord = senderKeyStore.loadSenderKey(senderKeyName);
 
+        int keyId = senderKey.getInt("id");
+        int serverStep = senderKey.getInt("step");
+        if (localChainIsAtOrBeyond(senderKeyRecord, keyId, serverStep)) {
+            // This device already holds this chain at or past the step the server knows. Resetting to the server's
+            // step would make it re-use message keys, and with them an AES key and IV, for new plaintexts. Decided
+            // before the decrypt below, which swaps the identity key and costs a pairwise decryption.
+            return;
+        }
         String key = decryptStickyKey(userId, senderKey.getString("key"), senderKey.getInt("identityKeyId"));
         if (key == null) return;
         // (32-byte chain key || 32-byte signing private key || 33-byte signing public key), Base64: 44 + 44 + 44.
         if (key.length() != 132) {
             throw new InvalidKeyException("sticky key material has unexpected length");
-        }
-        int keyId = senderKey.getInt("id");
-        int serverStep = senderKey.getInt("step");
-        if (localChainIsAtOrBeyond(senderKeyRecord, keyId, serverStep)) {
-            // This device already holds this chain at or past the step the server knows. Resetting to the server's
-            // step would make it re-use message keys, and with them an AES key and IV, for new plaintexts.
-            return;
         }
         String chainKey = key.substring(0, 44);
         String signaturePrivateKey = key.substring(44, 88);
@@ -1299,18 +1302,25 @@ public class StickProtocol {
         }
         File file = new File(filePath);
         File outputFile = new File(outputPath);
+        boolean outputOpened = false;
         try {
             byte[] key = Base64.decode(secret.substring(0, 88));
             byte[] digest = Base64.decode(secret.substring(88));
-            try (InputStream plaintext = CipherInputStream.createForFile(file, Math.max(size, 0), key, digest);
-                 OutputStream output = new FileOutputStream(outputFile)) {
-                transfer(plaintext, output);
+            // The MAC over the whole file is checked here, before any plaintext is produced or the output touched.
+            try (InputStream plaintext = CipherInputStream.createForFile(file, Math.max(size, 0), key, digest)) {
+                outputOpened = true;
+                try (OutputStream output = new FileOutputStream(outputFile)) {
+                    transfer(plaintext, output);
+                }
             }
             return "file://" + outputPath;
         } catch (IOException | InvalidMessageException e) {
             Log.e(TAG, "decryptBlob", e);
-            //noinspection ResultOfMethodCallIgnored
-            outputFile.delete();
+            if (outputOpened) {
+                // Never leave a partial plaintext behind; a file that was there before we opened it is left alone.
+                //noinspection ResultOfMethodCallIgnored
+                outputFile.delete();
+            }
             return null;
         }
     }
