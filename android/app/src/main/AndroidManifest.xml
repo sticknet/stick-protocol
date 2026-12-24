@@ -1,12 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  ~  Copyright © 2018-2022 Sticknet.
+  ~  Copyright © 2018-2026 Sticknet.
   ~
   ~  This source code is licensed under the GPLv3 license found in the
   ~  LICENSE file in the root directory of this source tree.
   -->
 
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.stiiick.stickprotocol">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      The key database and the library's preferences must never leave the device in a backup: the keys come back
+      from the server bundle on a new device. These merge into the integrating app's manifest; an app that sets its
+      own rules must include these exclusions.
+    -->
+    <application
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/stick_protocol_backup_rules"
+        android:dataExtractionRules="@xml/stick_protocol_data_extraction_rules" />
 
 </manifest>

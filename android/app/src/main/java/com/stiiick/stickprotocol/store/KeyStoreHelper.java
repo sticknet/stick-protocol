@@ -8,24 +8,14 @@
 package com.stiiick.stickprotocol.store;
 
 
-import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
 import androidx.annotation.NonNull;
-import androidx.annotation.RequiresApi;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationContext;
-import com.fasterxml.jackson.databind.JsonDeserializer;
-import com.fasterxml.jackson.databind.JsonSerializer;
-import com.fasterxml.jackson.databind.SerializerProvider;
-import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
-import com.fasterxml.jackson.databind.annotation.JsonSerialize;
-import com.stiiick.stickprotocol.util.JsonUtils;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.io.IOException;
 import java.security.InvalidAlgorithmParameterException;
@@ -51,7 +41,6 @@ public final class KeyStoreHelper {
     private static final String ANDROID_KEY_STORE = "AndroidKeyStore";
     private static final String KEY_ALIAS         = "SignalSecret";
 
-    @RequiresApi(Build.VERSION_CODES.M)
     public static SealedData seal(@NonNull byte[] input) {
         SecretKey secretKey = getOrCreateKeyStoreEntry();
 
@@ -68,7 +57,6 @@ public final class KeyStoreHelper {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.M)
     public static byte[] unseal(@NonNull SealedData sealedData) {
         SecretKey secretKey = getKeyStoreEntry();
 
@@ -82,13 +70,11 @@ public final class KeyStoreHelper {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.M)
     private static SecretKey getOrCreateKeyStoreEntry() {
         if (hasKeyStoreEntry()) return getKeyStoreEntry();
         else                    return createKeyStoreEntry();
     }
 
-    @RequiresApi(Build.VERSION_CODES.M)
     private static SecretKey createKeyStoreEntry() {
         try {
             KeyGenerator keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEY_STORE);
@@ -105,7 +91,6 @@ public final class KeyStoreHelper {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.M)
     private static SecretKey getKeyStoreEntry() {
         KeyStore keyStore = getKeyStore();
 
@@ -143,7 +128,6 @@ public final class KeyStoreHelper {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.M)
     private static boolean hasKeyStoreEntry() {
         try {
             KeyStore ks = KeyStore.getInstance(ANDROID_KEY_STORE);
@@ -155,60 +139,42 @@ public final class KeyStoreHelper {
         }
     }
 
+    /**
+     * The database secret sealed by the Android Keystore key, serialised as {@code {"iv": ..., "data": ...}} with
+     * unpadded Base64 values. The format is the one the Jackson-based serialiser wrote, so secrets stored by
+     * earlier versions still parse.
+     */
     public static class SealedData {
 
-        @SuppressWarnings("unused")
-        private static final String TAG = SealedData.class.getSimpleName();
+        private static final int BASE64_FLAGS = Base64.NO_WRAP | Base64.NO_PADDING;
 
-        @JsonProperty
-        @JsonSerialize(using = ByteArraySerializer.class)
-        @JsonDeserialize(using = ByteArrayDeserializer.class)
-        private byte[] iv;
-
-        @JsonProperty
-        @JsonSerialize(using = ByteArraySerializer.class)
-        @JsonDeserialize(using = ByteArrayDeserializer.class)
-        private byte[] data;
+        private final byte[] iv;
+        private final byte[] data;
 
         SealedData(@NonNull byte[] iv, @NonNull byte[] data) {
             this.iv   = iv;
             this.data = data;
         }
 
-        @SuppressWarnings("unused")
-        public SealedData() {}
-
         public String serialize() {
             try {
-                return JsonUtils.toJson(this);
-            } catch (IOException e) {
+                return new JSONObject()
+                        .put("iv", Base64.encodeToString(iv, BASE64_FLAGS))
+                        .put("data", Base64.encodeToString(data, BASE64_FLAGS))
+                        .toString();
+            } catch (JSONException e) {
                 throw new AssertionError(e);
             }
         }
 
         public static SealedData fromString(@NonNull String value) {
             try {
-                return JsonUtils.fromJson(value, SealedData.class);
-            } catch (IOException e) {
+                JSONObject json = new JSONObject(value);
+                return new SealedData(Base64.decode(json.getString("iv"), BASE64_FLAGS),
+                                      Base64.decode(json.getString("data"), BASE64_FLAGS));
+            } catch (JSONException | IllegalArgumentException e) {
                 throw new AssertionError(e);
             }
         }
-
-        private static class ByteArraySerializer extends JsonSerializer<byte[]> {
-            @Override
-            public void serialize(byte[] value, JsonGenerator gen, SerializerProvider serializers) throws IOException {
-                gen.writeString(Base64.encodeToString(value, Base64.NO_WRAP | Base64.NO_PADDING));
-            }
-        }
-
-        private static class ByteArrayDeserializer extends JsonDeserializer<byte[]> {
-
-            @Override
-            public byte[] deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
-                return Base64.decode(p.getValueAsString(), Base64.NO_WRAP | Base64.NO_PADDING);
-            }
-        }
-
     }
-
 }

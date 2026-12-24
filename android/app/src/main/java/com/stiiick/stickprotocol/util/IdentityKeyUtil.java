@@ -1,5 +1,5 @@
 /*
- *  Copyright © 2018-2022 Sticknet.
+ *  Copyright © 2018-2026 Sticknet.
  *
  *  This source code is licensed under the GPLv3 license found in the
  *  LICENSE file in the root directory of this source tree.
@@ -9,11 +9,12 @@ package com.stiiick.stickprotocol.util;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.content.SharedPreferences.Editor;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.stiiick.stickprotocol.database.DatabaseFactory;
+import com.stiiick.stickprotocol.database.IdentityKeyDatabase;
 import com.stiiick.stickprotocol.database.IdentityKeyRecord;
 
 import org.whispersystems.libsignal.IdentityKey;
@@ -24,74 +25,129 @@ import org.whispersystems.libsignal.ecc.ECKeyPair;
 import org.whispersystems.libsignal.ecc.ECPrivateKey;
 
 import java.io.IOException;
+import java.util.Arrays;
 
+/**
+ * The user's own identity key pair.
+ *
+ * The key material lives only in the SQLCipher database ({@link IdentityKeyDatabase}); preferences hold ids.
+ * Until 1.3.0 the active pair was also copied into plain SharedPreferences, readable by anything with the app's
+ * data; {@link #migrateLegacyPreferences(Context)} removes that copy on the first use after the upgrade.
+ *
+ * Two ids are involved: the account's active identity key ({@link Preferences#getActiveIdentityKeyId(Context)}),
+ * and an optional "in use" id set while a sticky key encrypted to an older identity key is being decrypted.
+ */
 public class IdentityKeyUtil {
 
-    private static final String IDENTITY_PUBLIC_KEY_PREF = "pref_identity_public";
-    private static final String IDENTITY_PRIVATE_KEY_PREF = "pref_identity_private";
+    static final String PREFERENCES_NAME        = "StickProtocol-Preferences";
+    static final String LEGACY_PUBLIC_KEY_PREF  = "pref_identity_public";
+    static final String LEGACY_PRIVATE_KEY_PREF = "pref_identity_private";
+    static final String IN_USE_KEY_ID_PREF      = "pref_identity_in_use_id";
 
-
-    public static boolean hasIdentityKey(Context context) {
-        SharedPreferences preferences = context.getSharedPreferences("StickProtocol-Preferences", 0);
-        return
-                preferences.contains(IDENTITY_PUBLIC_KEY_PREF) &&
-                        preferences.contains(IDENTITY_PRIVATE_KEY_PREF);
+    public static boolean hasIdentityKey(@NonNull Context context) {
+        return currentRecord(context) != null;
     }
 
-    public static @NonNull
-    IdentityKey getIdentityKey(@NonNull Context context) {
-        if (!hasIdentityKey(context)) throw new AssertionError("There isn't one!");
-
-        try {
-            byte[] publicKeyBytes = Base64.decode(retrieve(context, IDENTITY_PUBLIC_KEY_PREF));
-            return new IdentityKey(publicKeyBytes, 0);
-        } catch (InvalidKeyException | IOException e) {
-            throw new AssertionError(e);
-        }
+    public static @NonNull IdentityKey getIdentityKey(@NonNull Context context) {
+        return new IdentityKey(requireRecord(context).getKeyPair().getPublicKey());
     }
 
-    public static @NonNull
-    IdentityKeyPair getIdentityKeyPair(@NonNull Context context) {
-        if (!hasIdentityKey(context)) throw new AssertionError("There isn't one!");
-
-        try {
-            IdentityKey publicKey = getIdentityKey(context);
-            ECPrivateKey privateKey = Curve.decodePrivatePoint(Base64.decode(retrieve(context, IDENTITY_PRIVATE_KEY_PREF)));
-
-            return new IdentityKeyPair(publicKey, privateKey);
-        } catch (IOException e) {
-            throw new AssertionError(e);
-        }
+    public static @NonNull IdentityKeyPair getIdentityKeyPair(@NonNull Context context) {
+        ECKeyPair keyPair = requireRecord(context).getKeyPair();
+        return new IdentityKeyPair(new IdentityKey(keyPair.getPublicKey()), keyPair.getPrivateKey());
     }
 
-    public static void generateIdentityKeys(Context context) {
-        ECKeyPair djbKeyPair = Curve.generateKeyPair();
-        IdentityKey djbIdentityKey = new IdentityKey(djbKeyPair.getPublicKey());
-        ECPrivateKey djbPrivateKey = djbKeyPair.getPrivateKey();
-
-        setActive(context, IDENTITY_PUBLIC_KEY_PREF, Base64.encodeBytes(djbIdentityKey.serialize()));
-        setActive(context, IDENTITY_PRIVATE_KEY_PREF, Base64.encodeBytes(djbPrivateKey.serialize()));
-
+    /** Generates a new identity key, stores it in the database and makes it the active one. */
+    public static void generateIdentityKeys(@NonNull Context context) {
+        ECKeyPair keyPair = Curve.generateKeyPair();
         int identityKeyId = Preferences.getNextIdentityKeyId(context);
-        IdentityKeyRecord identityKeyRecord = new IdentityKeyRecord(identityKeyId, System.currentTimeMillis(), djbKeyPair);
-        DatabaseFactory.getIdentityKeyDatabase(context).insertIdentityKey(identityKeyId, identityKeyRecord);
+        long now = System.currentTimeMillis();
+        DatabaseFactory.getIdentityKeyDatabase(context).insertIdentityKey(identityKeyId, new IdentityKeyRecord(identityKeyId, now, keyPair));
         Preferences.setNextIdentityKeyId(context, identityKeyId + 1);
         Preferences.setActiveIdentityKeyId(context, identityKeyId);
-        Preferences.setActiveIdentityKeyTimestamp(context, System.currentTimeMillis());
+        Preferences.setActiveIdentityKeyTimestamp(context, now);
+        useActiveIdentityKey(context);
     }
 
-
-    private static String retrieve(Context context, String key) {
-        SharedPreferences preferences = context.getSharedPreferences("StickProtocol-Preferences", 0);
-        return preferences.getString(key, null);
-    }
-
-    public static void setActive(Context context, String key, String value) {
-        SharedPreferences preferences = context.getSharedPreferences("StickProtocol-Preferences", 0);
-        Editor preferencesEditor = preferences.edit();
-        preferencesEditor.putString(key, value);
-        if (!preferencesEditor.commit()) {
-            throw new AssertionError("failed to save identity key/value to shared preferences");
+    /**
+     * Makes the identity key {@code keyId} the one returned by {@link #getIdentityKeyPair(Context)} until
+     * {@link #useActiveIdentityKey(Context)} is called. Used while decrypting a sticky key that was encrypted to an
+     * older identity key of this account. Returns false when no such key is stored.
+     */
+    public static boolean useIdentityKey(@NonNull Context context, int keyId) {
+        if (DatabaseFactory.getIdentityKeyDatabase(context).getIdentityKey(keyId) == null) {
+            return false;
         }
+        preferences(context).edit().putInt(IN_USE_KEY_ID_PREF, keyId).commit();
+        return true;
+    }
+
+    public static void useActiveIdentityKey(@NonNull Context context) {
+        preferences(context).edit().remove(IN_USE_KEY_ID_PREF).commit();
+    }
+
+    private static @NonNull IdentityKeyRecord requireRecord(@NonNull Context context) {
+        IdentityKeyRecord record = currentRecord(context);
+        if (record == null) throw new AssertionError("There isn't one!");
+        return record;
+    }
+
+    private static @Nullable IdentityKeyRecord currentRecord(@NonNull Context context) {
+        migrateLegacyPreferences(context);
+        int inUse = preferences(context).getInt(IN_USE_KEY_ID_PREF, -1);
+        int keyId = inUse >= 0 ? inUse : Preferences.getActiveIdentityKeyId(context);
+        if (keyId < 0) return null;
+        return DatabaseFactory.getIdentityKeyDatabase(context).getIdentityKey(keyId);
+    }
+
+    /**
+     * Removes the pre-1.3.0 plaintext copy of the identity key pair from SharedPreferences. The database already
+     * holds every identity key the account ever had, so normally there is nothing to carry over. If the database
+     * has no record for the active id, the copy is the only remaining source and is stored in the database first,
+     * under the active id, or under the id of the record holding the same public key.
+     */
+    static void migrateLegacyPreferences(@NonNull Context context) {
+        SharedPreferences preferences = preferences(context);
+        if (!preferences.contains(LEGACY_PUBLIC_KEY_PREF) && !preferences.contains(LEGACY_PRIVATE_KEY_PREF)) {
+            return;
+        }
+        try {
+            IdentityKeyDatabase database = DatabaseFactory.getIdentityKeyDatabase(context);
+            int activeId = Preferences.getActiveIdentityKeyId(context);
+            if (activeId < 0 || database.getIdentityKey(activeId) == null) {
+                String publicValue  = preferences.getString(LEGACY_PUBLIC_KEY_PREF, null);
+                String privateValue = preferences.getString(LEGACY_PRIVATE_KEY_PREF, null);
+                if (publicValue != null && privateValue != null) {
+                    byte[] publicBytes = Base64.decode(publicValue);
+                    IdentityKeyRecord match = null;
+                    for (IdentityKeyRecord record : database.getAllIdentityKeys()) {
+                        if (Arrays.equals(new IdentityKey(record.getKeyPair().getPublicKey()).serialize(), publicBytes)) {
+                            match = record;
+                            break;
+                        }
+                    }
+                    if (match != null) {
+                        Preferences.setActiveIdentityKeyId(context, match.getId());
+                    } else {
+                        int keyId = activeId >= 0 ? activeId : Preferences.getNextIdentityKeyId(context);
+                        IdentityKey  publicKey  = new IdentityKey(publicBytes, 0);
+                        ECPrivateKey privateKey = Curve.decodePrivatePoint(Base64.decode(privateValue));
+                        long timestamp = Preferences.getActiveIdentityKeyTimestamp(context);
+                        database.insertIdentityKey(keyId, new IdentityKeyRecord(keyId, timestamp, new ECKeyPair(publicKey.getPublicKey(), privateKey)));
+                        Preferences.setActiveIdentityKeyId(context, keyId);
+                        if (keyId >= Preferences.getNextIdentityKeyId(context)) {
+                            Preferences.setNextIdentityKeyId(context, keyId + 1);
+                        }
+                    }
+                }
+            }
+        } catch (IOException | InvalidKeyException e) {
+            // The copy is unreadable; there is nothing in it worth keeping.
+        }
+        preferences.edit().remove(LEGACY_PUBLIC_KEY_PREF).remove(LEGACY_PRIVATE_KEY_PREF).commit();
+    }
+
+    private static SharedPreferences preferences(@NonNull Context context) {
+        return context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE);
     }
 }

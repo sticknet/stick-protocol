@@ -268,8 +268,6 @@ public class StickProtocol {
                 IdentityKeyRecord identityKeyRecord = new IdentityKeyRecord(identityKeyId, parseLong(IKJson.getString("timestamp")), ecKeyPair);
                 DatabaseFactory.getIdentityKeyDatabase(context).insertIdentityKey(identityKeyId, identityKeyRecord);
                 if (IKJson.getBoolean("active")) {
-                    IdentityKeyUtil.setActive(context, "pref_identity_public", Base64.encodeBytes(publicKey.serialize()));
-                    IdentityKeyUtil.setActive(context, "pref_identity_private", Base64.encodeBytes(privateKey.serialize()));
                     Preferences.setNextIdentityKeyId(context, identityKeyId + 1);
                     Preferences.setActiveIdentityKeyId(context, identityKeyId);
                     Preferences.setActiveIdentityKeyTimestamp(context, parseLong(IKJson.getString("timestamp")));
@@ -855,16 +853,11 @@ public class StickProtocol {
      * @param keyId - int
      */
     public boolean swapIdentityKey(int keyId) {
-        IdentityKeyDatabase identityKeyDatabase = DatabaseFactory.getIdentityKeyDatabase(context);
-        IdentityKeyRecord identityKeyRecord = identityKeyDatabase.getIdentityKey(keyId);
-        if (identityKeyRecord == null) {
-            return false;
+        if (keyId == Preferences.getActiveIdentityKeyId(context)) {
+            IdentityKeyUtil.useActiveIdentityKey(context);
+            return DatabaseFactory.getIdentityKeyDatabase(context).getIdentityKey(keyId) != null;
         }
-        String publicKey = Base64.encodeBytes(identityKeyRecord.getKeyPair().getPublicKey().serialize());
-        String privateKey = Base64.encodeBytes(identityKeyRecord.getKeyPair().getPrivateKey().serialize());
-        IdentityKeyUtil.setActive(context, "pref_identity_public", publicKey);
-        IdentityKeyUtil.setActive(context, "pref_identity_private", privateKey);
-        return true;
+        return IdentityKeyUtil.useIdentityKey(context, keyId);
     }
 
 

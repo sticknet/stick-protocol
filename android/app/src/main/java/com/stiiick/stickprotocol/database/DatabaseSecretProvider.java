@@ -10,7 +10,6 @@ package com.stiiick.stickprotocol.database;
 
 
 import android.content.Context;
-import android.os.Build;
 
 import androidx.annotation.NonNull;
 
@@ -37,33 +36,26 @@ public class DatabaseSecretProvider {
         else                                return createAndStoreDatabaseSecret(context);
     }
 
+    /**
+     * A secret stored in the clear by a version that ran below API 23. The library now requires API 23, so it is
+     * sealed with the Keystore key and the plaintext copy removed.
+     */
     private DatabaseSecret getUnencryptedDatabaseSecret(@NonNull Context context, @NonNull String unencryptedSecret)
     {
         try {
             DatabaseSecret databaseSecret = new DatabaseSecret(unencryptedSecret);
-
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-                return databaseSecret;
-            } else {
-                KeyStoreHelper.SealedData encryptedSecret = KeyStoreHelper.seal(databaseSecret.asBytes());
-
-                Preferences.setDatabaseEncryptedSecret(context, encryptedSecret.serialize());
-                Preferences.setDatabaseUnencryptedSecret(context, null);
-
-                return databaseSecret;
-            }
+            KeyStoreHelper.SealedData encryptedSecret = KeyStoreHelper.seal(databaseSecret.asBytes());
+            Preferences.setDatabaseEncryptedSecret(context, encryptedSecret.serialize());
+            Preferences.setDatabaseUnencryptedSecret(context, null);
+            return databaseSecret;
         } catch (IOException e) {
             throw new AssertionError(e);
         }
     }
 
     private DatabaseSecret getEncryptedDatabaseSecret(@NonNull String serializedEncryptedSecret) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            throw new AssertionError("OS downgrade not supported. KeyStore sealed data exists on platform < M!");
-        } else {
-            KeyStoreHelper.SealedData encryptedSecret = KeyStoreHelper.SealedData.fromString(serializedEncryptedSecret);
-            return new DatabaseSecret(KeyStoreHelper.unseal(encryptedSecret));
-        }
+        KeyStoreHelper.SealedData encryptedSecret = KeyStoreHelper.SealedData.fromString(serializedEncryptedSecret);
+        return new DatabaseSecret(KeyStoreHelper.unseal(encryptedSecret));
     }
 
     private DatabaseSecret createAndStoreDatabaseSecret(@NonNull Context context) {
@@ -72,14 +64,8 @@ public class DatabaseSecretProvider {
         random.nextBytes(secret);
 
         DatabaseSecret databaseSecret = new DatabaseSecret(secret);
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            KeyStoreHelper.SealedData encryptedSecret = KeyStoreHelper.seal(databaseSecret.asBytes());
-            Preferences.setDatabaseEncryptedSecret(context, encryptedSecret.serialize());
-        } else {
-            Preferences.setDatabaseUnencryptedSecret(context, databaseSecret.asString());
-        }
-
+        KeyStoreHelper.SealedData encryptedSecret = KeyStoreHelper.seal(databaseSecret.asBytes());
+        Preferences.setDatabaseEncryptedSecret(context, encryptedSecret.serialize());
         return databaseSecret;
     }
 }

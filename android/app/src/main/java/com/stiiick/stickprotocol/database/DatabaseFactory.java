@@ -80,9 +80,10 @@ public class DatabaseFactory {
         return getInstance(context).databaseHelper.fetchReadableDatabase();
     }
 
+    /** Drops and recreates every table. Called on logout; schema upgrades no longer go through here. */
     public void resetDatabase(Context context) {
-        SQLiteDatabase db = getInstance(context).databaseHelper.fetchReadableDatabase();
-        getInstance(context).databaseHelper.onUpgrade(db, db.getVersion(), db.getVersion() + 1);
+        SQLiteDatabase db = getInstance(context).databaseHelper.fetchWritableDatabase();
+        getInstance(context).databaseHelper.resetAllTables(db);
     }
 
 
