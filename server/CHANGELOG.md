@@ -33,7 +33,8 @@ Changed
   party, instead of raising IndexError (S10). The integrating server should answer not-found.
 - `verify_password_and_get_keys` saves the one-time id it assigns to a known device; before, the
   login response carried an id the server had not stored (S8).
-- `process_sender_key` and `process_sender_keys` accept a sender key whose PreKey row the server
+- `process_sender_key` and `process_sender_keys` accept a sender key without a `pre_key_id` (the
+  session was built from a bundle served by an exhausted PreKey pool) or whose PreKey row the server
   no longer holds (pruned); the key is stored without the link.
 - The login bundle reports `pre_key_id: None` for such a sender key instead of failing the login.
 - `get_sender_key` and `get_pre_key_bundles` catch the exceptions they mean instead of everything

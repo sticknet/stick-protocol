@@ -539,11 +539,13 @@ class StickProtocol():
         This method is used to save a SenderKey of a sticky session for a user. Typically used when a user
         receives a `PendingKey` request.
         """
-        # The PreKey row may be gone (pruned, because more than the grace period passed between the fetch of the
-        # bundle and this upload); the sender key is stored without the link. The recipient's current device holds
-        # the PreKey's private part and decrypts the key as usual; a device restored later from the backup lacks
-        # that PreKey and cannot, which is the same position it was in before 1.3.0 for every sender key.
-        pre_key = PreKey.objects.filter(key_id=data['pre_key_id'], user__id=data['for_user']).first()
+        # `pre_key_id` is absent when the bundle came from an exhausted PreKey pool (the session was built without
+        # a one-time PreKey). The PreKey row may also be gone (pruned, because more than the grace period passed
+        # between the fetch of the bundle and this upload). Either way the sender key is stored without the link.
+        # The recipient's current device holds the PreKey's private part and decrypts the key as usual; a device
+        # restored later from the backup lacks that PreKey and cannot, which is the same position it was in before
+        # 1.3.0 for every sender key.
+        pre_key = PreKey.objects.filter(key_id=data.get('pre_key_id'), user__id=data['for_user']).first()
         for_user = self.User.objects.get(id=data['for_user'])
         identity_key = IdentityKey.objects.get(key_id=data['identity_key_id'], user__id=data['for_user'])
         decrypting_sender_key = DecryptionSenderKey.objects.create(key=data['key'],
@@ -561,7 +563,7 @@ class StickProtocol():
         keys = data['keys']
         for id in users_id:
             sender_key = keys[id]
-            pre_key = PreKey.objects.filter(key_id=sender_key['pre_key_id'], user__id=id).first()
+            pre_key = PreKey.objects.filter(key_id=sender_key.get('pre_key_id'), user__id=id).first()
             identity_key = IdentityKey.objects.get(key_id=sender_key['identity_key_id'], user__id=id)
             if id != user.id:  # Other user? Create a DSK
                 for_user = self.User.objects.get(id=sender_key['for_user'])
