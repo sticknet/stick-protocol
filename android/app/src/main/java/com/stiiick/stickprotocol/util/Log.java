@@ -26,10 +26,6 @@ public class Log {
         enabled = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
     }
 
-    public static void setEnabled(boolean value) {
-        enabled = value;
-    }
-
     public static boolean isEnabled() {
         return enabled;
     }

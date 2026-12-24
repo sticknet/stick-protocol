@@ -51,6 +51,13 @@ Changed
   the server's step, the local state is kept (R9 client half).
 - `reEncryptKeys(bundle, currentPassword, newPassword, progress)` re-encrypts the server's full
   key bundle, so keys created on another device are covered (WP1.5 client half).
+- Review follow-ups: concatenated secrets are checked by decoded byte length, not character
+  count; `decryptBlob` writes to a sibling file and moves it into place, so in-place decryption
+  works and nothing at the output path is touched on failure; `encryptBlob` closes its
+  destination when the cipher stream fails to open; the MAC verifier and the length streams use
+  long counters; the bundle re-encryption refuses a recovered key that is not 32 bytes or does
+  not match the entry's public key; every operation on the account's own sender-key chains is
+  serialised with the never-rewind decision; the logger has no runtime enable switch.
 
 Added
 - Instrumented tests (`app/src/androidTest`): version-1 database upgrades with every row

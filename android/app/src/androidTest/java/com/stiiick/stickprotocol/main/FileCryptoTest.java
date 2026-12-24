@@ -124,4 +124,39 @@ public class FileCryptoTest {
             assertTrue(out.delete());
         }
     }
+
+    @Test
+    public void decryptionInPlaceAndADirectoryAtTheOutputPath() throws Exception {
+        File plain = randomFile(3000);
+        byte[] expected = Files.readAllBytes(plain.toPath());
+        HashMap<String, String> result = stickProtocol.encryptBlob(plain.getPath());
+        File encrypted = new File(stripScheme(result.get("uri")));
+
+        // Output path equal to the input path: the ciphertext must not be truncated while it is being read.
+        assertNotNull(stickProtocol.decryptBlob(encrypted.getPath(), result.get("secret"), encrypted.getPath(), 3000));
+        assertArrayEquals(expected, Files.readAllBytes(encrypted.toPath()));
+
+        // A directory at the output path cannot be replaced, and must not be deleted either.
+        HashMap<String, String> again = stickProtocol.encryptBlob(plain.getPath());
+        File directory = new File(context.getCacheDir(), "out-dir");
+        assertTrue(directory.mkdir() || directory.isDirectory());
+        assertNull(stickProtocol.decryptBlob(stripScheme(again.get("uri")), again.get("secret"), directory.getPath(), 3000));
+        assertTrue(directory.isDirectory());
+        assertEquals("no staging file left behind", 0, directory.getParentFile().listFiles((d, n) -> n.contains(".decrypting-")).length);
+    }
+
+    @Test
+    public void secretWithTheRightCharacterCountButWrongByteLengthsIsRefused() throws Exception {
+        File plain = randomFile(100);
+        HashMap<String, String> result = stickProtocol.encryptBlob(plain.getPath());
+        // 66 bytes also encode to 88 characters; the decoded lengths tell them apart.
+        byte[] key66 = new byte[66];
+        new SecureRandom().nextBytes(key66);
+        String digest = result.get("secret").substring(88);
+        String wrong = com.stiiick.stickprotocol.util.Base64.encodeBytes(key66) + digest;
+        assertEquals(132, wrong.length());
+        assertNull(StickProtocol.parseFileSecret(wrong));
+        assertNotNull(StickProtocol.parseFileSecret(result.get("secret")));
+        assertNull(stickProtocol.decryptBlob(stripScheme(result.get("uri")), wrong, new File(context.getCacheDir(), "w.bin").getPath(), 100));
+    }
 }

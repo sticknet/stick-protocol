@@ -196,11 +196,12 @@ public class CipherInputStream extends FilterInputStream {
     {
         try {
             MessageDigest   digest        = MessageDigest.getInstance("SHA256");
-            int             remainingData = Util.toIntExact(length) - mac.getMacLength();
+            long            remainingData = length - mac.getMacLength();
             byte[]          buffer        = new byte[4096];
 
             while (remainingData > 0) {
-                int read = inputStream.read(buffer, 0, Math.min(buffer.length, remainingData));
+                int read = inputStream.read(buffer, 0, (int) Math.min(buffer.length, remainingData));
+                if (read < 0) throw new InvalidMacException("File shorter than its MAC");
                 mac.update(buffer, 0, read);
                 digest.update(buffer, 0, read);
                 remainingData -= read;

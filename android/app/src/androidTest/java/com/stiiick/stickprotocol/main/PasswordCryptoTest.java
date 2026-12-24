@@ -91,7 +91,47 @@ public class PasswordCryptoTest {
     }
 
     private JSONObject entry(int id, byte[] privateKey, String password) throws Exception {
+        return entry(id, privateKey, null, password);
+    }
+
+    private JSONObject entry(int id, byte[] privateKey, byte[] publicKey, String password) throws Exception {
         HashMap<String, String> cipher = stickProtocol.pbEncrypt(privateKey, password);
-        return new JSONObject().put("id", id).put("cipher", cipher.get("cipher")).put("salt", cipher.get("salt"));
+        JSONObject entry = new JSONObject().put("id", id).put("cipher", cipher.get("cipher")).put("salt", cipher.get("salt"));
+        if (publicKey != null) entry.put("public", Base64.encodeBytes(publicKey));
+        return entry;
+    }
+
+    @Test
+    public void recoveredKeyMustBelongToTheEntrysPublicKey() throws Exception {
+        org.whispersystems.libsignal.ecc.ECKeyPair pair = org.whispersystems.libsignal.ecc.Curve.generateKeyPair();
+        org.whispersystems.libsignal.ecc.ECKeyPair other = org.whispersystems.libsignal.ecc.Curve.generateKeyPair();
+        byte[] priv = pair.getPrivateKey().serialize();
+        JSONObject good = new JSONObject()
+                .put("preKeys", new JSONArray().put(entry(1, priv, pair.getPublicKey().serialize(), "pw")))
+                .put("signedPreKeys", new JSONArray()).put("identityKeys", new JSONArray());
+        JSONObject result = stickProtocol.reEncryptKeys(good, "pw", "new", null);
+        assertEquals(1, result.getJSONArray("preKeys").length());
+
+        // Right length, wrong key: a damaged entry that still decrypts must not replace a usable backup.
+        JSONObject mismatched = new JSONObject()
+                .put("preKeys", new JSONArray().put(entry(1, priv, other.getPublicKey().serialize(), "pw")))
+                .put("signedPreKeys", new JSONArray()).put("identityKeys", new JSONArray());
+        try {
+            stickProtocol.reEncryptKeys(mismatched, "pw", "new", null);
+            fail("re-encrypted a key that does not match its public key");
+        } catch (org.whispersystems.libsignal.InvalidKeyException expected) {
+            // right
+        }
+
+        // Wrong current password, with the public key present: refused every time, not only when the padding
+        // happens to be invalid.
+        for (int i = 0; i < 20; i++) {
+            try {
+                stickProtocol.reEncryptKeys(good, "wrong" + i, "new", null);
+                fail("re-encrypted under the wrong password");
+            } catch (Exception expected) {
+                // right
+            }
+        }
     }
 }

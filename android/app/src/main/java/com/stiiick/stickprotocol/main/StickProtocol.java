@@ -102,6 +102,15 @@ import static java.lang.Long.parseLong;
 public class StickProtocol {
 
     private static final String TAG = "StickProtocol";
+
+    /**
+     * Serialises every operation that advances or replaces one of this account's own sender-key chains:
+     * encryption, explicit ratcheting, session creation and re-establishment. libsignal's own lock covers each
+     * encrypt call, but re-establishment reads the chain, decides, then writes it, and an encryption between those
+     * steps would be undone by the write.
+     */
+    private static final Object CHAIN_LOCK = new Object();
+
     private final Context context;
     private final String path;
     private final Keychain keychain;
@@ -579,9 +588,12 @@ public class StickProtocol {
             SignalProtocolAddress signalProtocolAddress = new SignalProtocolAddress(userId, 0);
             SenderKeyName senderKeyName = new SenderKeyName(stickId, signalProtocolAddress);
             GroupSessionBuilder groupSessionBuilder = new GroupSessionBuilder(senderKeyStore);
-            SenderKeyDistributionMessage senderKeyDistributionMessage = groupSessionBuilder.create(senderKeyName);
-            DatabaseFactory.getStickyKeyDatabase(context).insertStickyKey(stickId, Base64.encodeBytes(senderKeyDistributionMessage.serialize()));
-            SenderKeyState senderKeyState = senderKeyStore.loadSenderKey(senderKeyName).getSenderKeyState();
+            SenderKeyState senderKeyState;
+            synchronized (CHAIN_LOCK) {
+                SenderKeyDistributionMessage senderKeyDistributionMessage = groupSessionBuilder.create(senderKeyName);
+                DatabaseFactory.getStickyKeyDatabase(context).insertStickyKey(stickId, Base64.encodeBytes(senderKeyDistributionMessage.serialize()));
+                senderKeyState = senderKeyStore.loadSenderKey(senderKeyName).getSenderKeyState();
+            }
             String key = Base64.encodeBytes(senderKeyState.getSenderChainKey().getSeed()) + Base64.encodeBytes(senderKeyState.getSigningKeyPrivate().serialize()) + Base64.encodeBytes(senderKeyState.getSigningKeyPublic().serialize());
             String encryptKey = encryptTextPairwise(userId, key);
             JSONObject map = new JSONObject();
@@ -661,7 +673,9 @@ public class StickProtocol {
             SenderKeyName senderKeyName = new SenderKeyName(stickId, signalProtocolAddress);
             GroupCipher groupCipher = new GroupCipher(senderKeyStore, senderKeyName);
             byte[] cipherText;
-            cipherText = groupCipher.encrypt(text.getBytes(StandardCharsets.UTF_8), isSticky);
+            synchronized (CHAIN_LOCK) {
+                cipherText = groupCipher.encrypt(text.getBytes(StandardCharsets.UTF_8), isSticky);
+            }
             return Base64.encodeBytes(cipherText);
         } catch (NoSessionException | InvalidMessageException | DuplicateMessageException e) {
             Log.e(TAG, "unexpected", e);
@@ -791,7 +805,9 @@ public class StickProtocol {
         SenderKeyName senderKeyName = new SenderKeyName(stickId, signalProtocolAddress);
         SenderKeyStore senderKeyStore = new MySenderKeyStore(context);
         GroupCipher groupCipher = new GroupCipher(senderKeyStore, senderKeyName);
-        groupCipher.ratchetChain(steps);
+        synchronized (CHAIN_LOCK) {
+            groupCipher.ratchetChain(steps);
+        }
     }
 
     /**
@@ -807,48 +823,65 @@ public class StickProtocol {
      */
     public void reinitMyStickySession(String userId, JSONObject senderKey) throws IOException, InvalidKeyException, NoSessionException, JSONException {
         SignalProtocolAddress signalProtocolAddress = new SignalProtocolAddress(userId, 0);
-        SenderKeyName senderKeyName = new SenderKeyName(senderKey.getString("stickId"), signalProtocolAddress);
+        String stickId = senderKey.getString("stickId");
+        SenderKeyName senderKeyName = new SenderKeyName(stickId, signalProtocolAddress);
         SenderKeyStore senderKeyStore = new MySenderKeyStore(context);
-        SenderKeyRecord senderKeyRecord = senderKeyStore.loadSenderKey(senderKeyName);
-
         int keyId = senderKey.getInt("id");
         int serverStep = senderKey.getInt("step");
-        if (localChainIsAtOrBeyond(senderKeyRecord, keyId, serverStep)) {
-            // This device already holds this chain at or past the step the server knows. Resetting to the server's
-            // step would make it re-use message keys, and with them an AES key and IV, for new plaintexts. Decided
-            // before the decrypt below, which swaps the identity key and costs a pairwise decryption.
-            return;
+
+        // Held from the read of the local chain to its replacement, so an encryption on another thread cannot
+        // advance the chain between the decision below and the write that would undo it.
+        synchronized (CHAIN_LOCK) {
+            SenderKeyRecord senderKeyRecord = senderKeyStore.loadSenderKey(senderKeyName);
+            if (localChainIsAtOrBeyond(senderKeyRecord, keyId, serverStep)) {
+                // This device already holds this chain at or past the step the server knows. Resetting to the
+                // server's step would make it re-use message keys, and with them an AES key and IV, for new
+                // plaintexts. Decided before the decrypt below, which swaps the identity key and costs a pairwise
+                // decryption.
+                return;
+            }
+            String key = decryptStickyKey(userId, senderKey.getString("key"), senderKey.getInt("identityKeyId"));
+            if (key == null) return;
+            byte[][] material = parseStickyKeyMaterial(key);
+
+            ECPublicKey senderPubKey = Curve.decodePoint(material[2], 0);
+            ECPrivateKey senderPrivKey = Curve.decodePrivatePoint(material[1]);
+            ECKeyPair signatureKey = new ECKeyPair(senderPubKey, senderPrivKey);
+
+            senderKeyRecord.setSenderKeyState(keyId, 0, material[0], signatureKey);
+            senderKeyStore.storeSenderKey(senderKeyName, senderKeyRecord);
+
+            // Store initial sender key
+            GroupSessionBuilder groupSessionBuilder = new GroupSessionBuilder(senderKeyStore);
+            SenderKeyDistributionMessage senderKeyDistributionMessage = groupSessionBuilder.create(senderKeyName);
+            DatabaseFactory.getStickyKeyDatabase(context).insertStickyKey(stickId, Base64.encodeBytes(senderKeyDistributionMessage.serialize()));
+
+            // RATCHET CHAIN
+            GroupCipher groupCipher = new GroupCipher(senderKeyStore, senderKeyName);
+            groupCipher.ratchetChain(serverStep);
         }
-        String key = decryptStickyKey(userId, senderKey.getString("key"), senderKey.getInt("identityKeyId"));
-        if (key == null) return;
-        // (32-byte chain key || 32-byte signing private key || 33-byte signing public key), Base64: 44 + 44 + 44.
-        if (key.length() != 132) {
+    }
+
+    /**
+     * Splits decrypted sticky key material, base64(32-byte chain key) || base64(32-byte signing private key) ||
+     * base64(33-byte signing public key), into its three decoded parts. The character count alone does not
+     * establish the byte lengths (31 bytes also encode to 44 characters), so each part is decoded and measured.
+     */
+    static byte[][] parseStickyKeyMaterial(String key) throws InvalidKeyException {
+        if (key == null || key.length() != 132) {
             throw new InvalidKeyException("sticky key material has unexpected length");
         }
-        String chainKey = key.substring(0, 44);
-        String signaturePrivateKey = key.substring(44, 88);
-        String signaturePublicKey = key.substring(88, 132);
-
-        ECPublicKey senderPubKey = Curve.decodePoint(Base64.decode(signaturePublicKey), 0);
-        ECPrivateKey senderPrivKey = Curve.decodePrivatePoint(Base64.decode(signaturePrivateKey));
-        ECKeyPair signatureKey = new ECKeyPair(senderPubKey, senderPrivKey);
-
-        senderKeyRecord.setSenderKeyState(
-                keyId,
-                0,
-                Base64.decode(chainKey),
-                signatureKey
-        );
-        senderKeyStore.storeSenderKey(senderKeyName, senderKeyRecord);
-
-        // Store initial sender key
-        GroupSessionBuilder groupSessionBuilder = new GroupSessionBuilder(senderKeyStore);
-        SenderKeyDistributionMessage senderKeyDistributionMessage = groupSessionBuilder.create(senderKeyName);
-        DatabaseFactory.getStickyKeyDatabase(context).insertStickyKey(senderKey.getString("stickId"), Base64.encodeBytes(senderKeyDistributionMessage.serialize()));
-
-        // RATCHET CHAIN
-        GroupCipher groupCipher = new GroupCipher(senderKeyStore, senderKeyName);
-        groupCipher.ratchetChain(serverStep);
+        try {
+            byte[] chainKey = Base64.decode(key.substring(0, 44));
+            byte[] signaturePrivateKey = Base64.decode(key.substring(44, 88));
+            byte[] signaturePublicKey = Base64.decode(key.substring(88, 132));
+            if (chainKey.length != 32 || signaturePrivateKey.length != 32 || signaturePublicKey.length != 33) {
+                throw new InvalidKeyException("sticky key material has unexpected shape");
+            }
+            return new byte[][]{chainKey, signaturePrivateKey, signaturePublicKey};
+        } catch (IOException e) {
+            throw new InvalidKeyException("sticky key material is not base64");
+        }
     }
 
     /**
@@ -1110,6 +1143,9 @@ public class StickProtocol {
             for (int i = 0; i < source.length(); i++) {
                 JSONObject entry = source.getJSONObject(i);
                 byte[] privateKey = pbDecrypt(entry.getString("cipher"), entry.getString("salt"), currentPassword);
+                // A ciphertext decrypts under any password; only the key's shape and its public key tell a
+                // damaged or wrongly decrypted entry from a good one. Nothing is re-encrypted that could not be used.
+                requirePrivateKeyMatches(privateKey, entry.optString("public", null), group, entry.getInt("id"));
                 HashMap<String, String> cipherMap = pbEncrypt(privateKey, newPassword);
                 JSONObject key = new JSONObject();
                 key.put("id", entry.getInt("id"));
@@ -1127,6 +1163,29 @@ public class StickProtocol {
             result.put(group, target);
         }
         return result;
+    }
+
+    /**
+     * Checks that `privateKey` is a Curve25519 scalar and, when the serialized public key is known, that a
+     * signature made with it verifies under that public key.
+     */
+    static void requirePrivateKeyMatches(byte[] privateKey, String publicKeyBase64, String group, int id) throws InvalidKeyException {
+        if (privateKey == null || privateKey.length != 32) {
+            throw new InvalidKeyException(group + " " + id + ": recovered key has unexpected length");
+        }
+        if (publicKeyBase64 == null) return;
+        byte[] publicKeyBytes;
+        try {
+            publicKeyBytes = Base64.decode(publicKeyBase64);
+        } catch (IOException e) {
+            throw new InvalidKeyException(group + " " + id + ": public key is not base64");
+        }
+        ECPublicKey publicKey = Curve.decodePoint(publicKeyBytes, 0);
+        ECPrivateKey candidate = Curve.decodePrivatePoint(privateKey);
+        byte[] probe = (group + ":" + id).getBytes(StandardCharsets.UTF_8);
+        if (!Curve.verifySignature(publicKey, probe, Curve.calculateSignature(candidate, probe))) {
+            throw new InvalidKeyException(group + " " + id + ": recovered key does not belong to its public key");
+        }
     }
 
     /****************************** END OF USER KEYS METHODS ******************************/
@@ -1248,8 +1307,11 @@ public class StickProtocol {
         byte[] fileIV = Util.getSecretBytes(16);
         // Streamed from file to file: the plaintext is never held in memory, and the cipher stream is flushed and
         // closed before anything else so its final block and MAC reach the file.
+        // The destination is its own resource: the cipher stream writes the IV in its constructor, and a failure
+        // there (a full disk) must still close the file it was handed.
         try (InputStream plaintext = new PaddingInputStream(new FileInputStream(file), file.length());
-             DigestingOutputStream ciphertext = new CipherOutputStreamFactory(fileKey, fileIV).createFor(new FileOutputStream(encryptedFile))) {
+             FileOutputStream destination = new FileOutputStream(encryptedFile);
+             DigestingOutputStream ciphertext = new CipherOutputStreamFactory(fileKey, fileIV).createFor(destination)) {
             // Not Util.copy: it closes both streams, and the cipher stream must still be open for the flush that
             // writes the final block and the MAC.
             transfer(plaintext, ciphertext);
@@ -1295,32 +1357,52 @@ public class StickProtocol {
      * size returns the padding too, which is what the overload without `size` does.
      */
     public String decryptBlob(String filePath, String secret, String outputPath, long size) {
-        // (64-byte key || 32-byte digest), both Base64: 88 + 44 characters. Anything else is not a secret of ours.
-        if (secret == null || secret.length() != 132) {
-            Log.e(TAG, "decryptBlob: secret has unexpected length");
+        byte[][] parsed = parseFileSecret(secret);
+        if (parsed == null) {
+            Log.e(TAG, "decryptBlob: secret has unexpected shape");
+            return null;
+        }
+        if (size < 0 || size > Integer.MAX_VALUE) {
+            Log.e(TAG, "decryptBlob: size out of range");
             return null;
         }
         File file = new File(filePath);
         File outputFile = new File(outputPath);
-        boolean outputOpened = false;
+        // The plaintext goes to a sibling file first and replaces the output only when complete: whatever sits at
+        // the output path, including the ciphertext itself when a caller decrypts in place, is never truncated
+        // before the decryption has succeeded, and a failure leaves no partial plaintext behind.
+        File parent = outputFile.getAbsoluteFile().getParentFile();
+        File staging = new File(parent, outputFile.getName() + ".decrypting-" + UUID.randomUUID());
         try {
-            byte[] key = Base64.decode(secret.substring(0, 88));
-            byte[] digest = Base64.decode(secret.substring(88));
-            // The MAC over the whole file is checked here, before any plaintext is produced or the output touched.
-            try (InputStream plaintext = CipherInputStream.createForFile(file, Math.max(size, 0), key, digest)) {
-                outputOpened = true;
-                try (OutputStream output = new FileOutputStream(outputFile)) {
-                    transfer(plaintext, output);
-                }
+            // The MAC over the whole file is checked here, before any plaintext is produced.
+            try (InputStream plaintext = CipherInputStream.createForFile(file, size, parsed[0], parsed[1]);
+                 OutputStream output = new FileOutputStream(staging)) {
+                transfer(plaintext, output);
+            }
+            if (!staging.renameTo(outputFile)) {
+                throw new IOException("could not move the decrypted file into place");
             }
             return "file://" + outputPath;
         } catch (IOException | InvalidMessageException e) {
             Log.e(TAG, "decryptBlob", e);
-            if (outputOpened) {
-                // Never leave a partial plaintext behind; a file that was there before we opened it is left alone.
-                //noinspection ResultOfMethodCallIgnored
-                outputFile.delete();
-            }
+            //noinspection ResultOfMethodCallIgnored
+            staging.delete();
+            return null;
+        }
+    }
+
+    /**
+     * Splits a file secret, base64(64-byte file key) || base64(32-byte digest), into its two decoded parts, or
+     * returns null when it is not exactly that: the character count alone does not establish the byte lengths.
+     */
+    static byte[][] parseFileSecret(String secret) {
+        if (secret == null || secret.length() != 132) return null;
+        try {
+            byte[] key = Base64.decode(secret.substring(0, 88));
+            byte[] digest = Base64.decode(secret.substring(88));
+            if (key.length != 64 || digest.length != 32) return null;
+            return new byte[][]{key, digest};
+        } catch (IOException e) {
             return null;
         }
     }

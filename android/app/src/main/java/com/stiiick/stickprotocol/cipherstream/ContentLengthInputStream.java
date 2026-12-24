@@ -26,8 +26,8 @@ public class ContentLengthInputStream extends FilterInputStream {
     public int read() throws IOException {
         if (bytesRemaining == 0) return -1;
         int result = super.read();
+        if (result < 0) return -1;
         bytesRemaining--;
-
         return result;
     }
 
@@ -39,9 +39,8 @@ public class ContentLengthInputStream extends FilterInputStream {
     @Override
     public int read(byte[] buffer, int offset, int length) throws IOException {
         if (bytesRemaining == 0) return -1;
-
-        int result = super.read(buffer, offset, Math.min(length, Util.toIntExact(bytesRemaining)));
-
+        int result = super.read(buffer, offset, (int) Math.min(length, bytesRemaining));
+        if (result < 0) return -1;
         bytesRemaining -= result;
         return result;
     }

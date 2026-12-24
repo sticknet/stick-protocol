@@ -43,7 +43,7 @@ public class PaddingInputStream extends FilterInputStream {
         if (result != -1) return result;
 
         if (paddingRemaining > 0) {
-            length = Math.min(length, Util.toIntExact(paddingRemaining));
+            length = (int) Math.min(length, paddingRemaining);
             // The single-byte read pads with zeros; this path returned the caller's buffer untouched, so the
             // padding was whatever the buffer held before, the plaintext bytes read just before it.
             Arrays.fill(buffer, offset, offset + length, (byte) 0);
