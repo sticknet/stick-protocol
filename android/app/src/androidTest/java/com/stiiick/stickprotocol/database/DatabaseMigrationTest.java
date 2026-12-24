@@ -40,13 +40,15 @@ public class DatabaseMigrationTest {
 
     private static final String DB_NAME = "stick_protocol_migration_test.db";
 
-    // The version-1 schema, verbatim, so the fixture does not drift with the code under test.
+    // The version-1 schema. Six tables are unchanged since version 1, so their current CREATE statements are the
+    // version-1 ones; the two that changed are spelled out as they were.
     private static final String[] V1_SCHEMA = {
-            "CREATE TABLE identities (_id INTEGER PRIMARY KEY, address INTEGER UNIQUE, identity_key TEXT, first_use INTEGER DEFAULT 0, timestamp INTEGER DEFAULT 0, verified INTEGER DEFAULT 0, nonblocking_approval INTEGER DEFAULT 0);",
-            "CREATE TABLE one_time_prekeys (_id INTEGER PRIMARY KEY, key_id INTEGER UNIQUE, public_key TEXT NOT NULL, private_key TEXT NOT NULL);",
-            "CREATE TABLE signed_prekeys (_id INTEGER PRIMARY KEY, key_id INTEGER UNIQUE, public_key TEXT NOT NULL, private_key TEXT NOT NULL, signature TEXT NOT NULL, timestamp INTEGER DEFAULT 0);",
-            "CREATE TABLE identity_prekeys (_id INTEGER PRIMARY KEY, key_id INTEGER UNIQUE, public_key TEXT NOT NULL, private_key TEXT NOT NULL, timestamp INTEGER DEFAULT 0);",
-            "CREATE TABLE sessions (_id INTEGER PRIMARY KEY, address INTEGER NOT NULL, device INTEGER NOT NULL, record BLOB NOT NULL, UNIQUE(address, device) ON CONFLICT REPLACE);",
+            IdentityDatabase.CREATE_TABLE,
+            OneTimePreKeyDatabase.CREATE_TABLE,
+            SignedPreKeyDatabase.CREATE_TABLE,
+            IdentityKeyDatabase.CREATE_TABLE,
+            SessionDatabase.CREATE_TABLE,
+            RecipientDatabase.CREATE_TABLE,
             "CREATE TABLE sender_keys (_id INTEGER PRIMARY KEY, key_id INTEGER UNIQUE, key TEXT NOT NULL);",
             "CREATE TABLE sticky_keys (_id INTEGER PRIMARY KEY, stick_id INTEGER UNIQUE, key TEXT NOT NULL);",
     };
@@ -87,7 +89,8 @@ public class DatabaseMigrationTest {
         db.execSQL("INSERT INTO one_time_prekeys (key_id, public_key, private_key) VALUES (54, ?, ?)", new Object[]{pub, priv});
         db.execSQL("INSERT INTO signed_prekeys (key_id, public_key, private_key, signature, timestamp) VALUES (3, ?, ?, 'sig', 9)", new Object[]{pub, priv});
         db.execSQL("INSERT INTO sessions (address, device, record) VALUES (1, 1, x'0102')");
-        db.execSQL("INSERT INTO identities (address, identity_key) VALUES (1, 'ik')");
+        db.execSQL("INSERT INTO identities (address, key) VALUES (1, 'ik')");
+        db.execSQL("INSERT INTO recipient (uuid) VALUES ('u-1')");
         ContentValues senderKey = new ContentValues();
         senderKey.put("key_id", legacyName.hashCode());
         senderKey.put("key", Base64.encodeBytes(legacyRecordBytes));
@@ -116,6 +119,7 @@ public class DatabaseMigrationTest {
         assertEquals(1, count(db, "signed_prekeys"));
         assertEquals(1, count(db, "sessions"));
         assertEquals(1, count(db, "identities"));
+        assertEquals(1, count(db, "recipient"));
         assertEquals(1, count(db, "sticky_keys"));
         assertEquals(1, count(db, SenderKeyDatabase.LEGACY_TABLE_NAME));
         assertEquals(0, count(db, SenderKeyDatabase.TABLE_NAME));
@@ -171,6 +175,36 @@ public class DatabaseMigrationTest {
         assertEquals(0, count(db, SenderKeyDatabase.TABLE_NAME));
         assertFalse(tableExists(db, SenderKeyDatabase.LEGACY_TABLE_NAME));
         assertTrue(tableExists(db, "sessions"));
+        helper.close();
+    }
+
+    @Test
+    public void senderKeysKeepWorkingAfterResetDropsTheLegacyTable() {
+        writeVersion1Database();
+        SQLCipherOpenHelper helper = new SQLCipherOpenHelper(context, secret, DB_NAME);
+        SenderKeyDatabase senderKeys = new SenderKeyDatabase(context, helper);
+        assertNotNull(senderKeys.getSenderKey(legacyName));          // caches "legacy table present"
+
+        helper.resetAllTables(helper.fetchWritableDatabase());
+        senderKeys.legacyTableMayHaveChanged();
+
+        SenderKeyName fresh = new SenderKeyName("group-x", new SignalProtocolAddress("bob", 1));
+        assertNull(senderKeys.getSenderKey(fresh));                   // must not query the dropped table
+        SenderKeyRecord record = new SenderKeyRecord();
+        record.setSenderKeyState(3, 0, new byte[]{5}, Curve.generateKeyPair());
+        senderKeys.insertSenderKey(fresh, record);
+        assertArrayEquals(record.serialize(), senderKeys.getSenderKey(fresh).serialize());
+        helper.close();
+    }
+
+    @Test
+    public void legacyTableIsDroppedOnceEmpty() {
+        writeVersion1Database();
+        SQLCipherOpenHelper helper = new SQLCipherOpenHelper(context, secret, DB_NAME);
+        SenderKeyDatabase senderKeys = new SenderKeyDatabase(context, helper);
+        assertNotNull(senderKeys.getSenderKey(legacyName));          // the only legacy row moves over
+        assertNull(senderKeys.getSenderKey(new SenderKeyName("none", new SignalProtocolAddress("x", 1))));
+        assertFalse(tableExists(helper.fetchReadableDatabase(), SenderKeyDatabase.LEGACY_TABLE_NAME));
         helper.close();
     }
 

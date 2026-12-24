@@ -84,6 +84,7 @@ public class DatabaseFactory {
     public void resetDatabase(Context context) {
         SQLiteDatabase db = getInstance(context).databaseHelper.fetchWritableDatabase();
         getInstance(context).databaseHelper.resetAllTables(db);
+        getInstance(context).senderKeyDatabse.legacyTableMayHaveChanged();
     }
 
 

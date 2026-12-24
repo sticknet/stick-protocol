@@ -61,11 +61,16 @@ public class SenderKeyDatabase extends Database {
             return record;
         }
         if (hasLegacyTable(database)) {
-            record = query(database, LEGACY_TABLE_NAME, LEGACY_KEY_ID + " = ?", String.valueOf(senderKeyName.hashCode()));
+            String hash = String.valueOf(senderKeyName.hashCode());
+            record = query(database, LEGACY_TABLE_NAME, LEGACY_KEY_ID + " = ?", hash);
             if (record != null) {
+                // Move the row under its full name. Two names sharing a hash shared this row already; the second
+                // of them starts a fresh session, which is what happens today when the hash collides.
                 insertSenderKey(senderKeyName, record);
+                database.delete(LEGACY_TABLE_NAME, LEGACY_KEY_ID + " = ?", new String[]{hash});
                 return record;
             }
+            dropLegacyTableIfEmpty(database);
         }
         return null;
     }
@@ -76,9 +81,11 @@ public class SenderKeyDatabase extends Database {
         contentValues.put(NAME, senderKeyName.serialize());
         contentValues.put(KEY, Base64.encodeBytes(record.serialize()));
         database.replace(TABLE_NAME, null, contentValues);
-        if (hasLegacyTable(database)) {
-            database.delete(LEGACY_TABLE_NAME, LEGACY_KEY_ID + " = ?", new String[]{String.valueOf(senderKeyName.hashCode())});
-        }
+    }
+
+    /** Called after the tables were dropped and recreated (logout), so the cached answer is not reused. */
+    void legacyTableMayHaveChanged() {
+        legacyTablePresent = null;
     }
 
     private static @Nullable SenderKeyRecord query(SQLiteDatabase database, String table, String selection, String argument) {
@@ -102,5 +109,15 @@ public class SenderKeyDatabase extends Database {
             legacyTablePresent = present;
         }
         return present;
+    }
+
+    /** Once every legacy row has been resolved there is nothing left to look up; stop paying for the extra query. */
+    private void dropLegacyTableIfEmpty(SQLiteDatabase database) {
+        try (Cursor cursor = database.rawQuery("SELECT count(*) FROM " + LEGACY_TABLE_NAME, null)) {
+            if (cursor != null && cursor.moveToFirst() && cursor.getInt(0) == 0) {
+                database.execSQL("DROP TABLE IF EXISTS " + LEGACY_TABLE_NAME + ";");
+                legacyTablePresent = false;
+            }
+        }
     }
 }

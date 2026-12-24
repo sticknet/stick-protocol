@@ -35,14 +35,21 @@ import java.util.Arrays;
  * data; {@link #migrateLegacyPreferences(Context)} removes that copy on the first use after the upgrade.
  *
  * Two ids are involved: the account's active identity key ({@link Preferences#getActiveIdentityKeyId(Context)}),
- * and an optional "in use" id set while a sticky key encrypted to an older identity key is being decrypted.
+ * persisted, and an optional in-memory "in use" id set while a sticky key encrypted to an older identity key is
+ * being decrypted.
  */
 public class IdentityKeyUtil {
 
     static final String PREFERENCES_NAME        = "StickProtocol-Preferences";
     static final String LEGACY_PUBLIC_KEY_PREF  = "pref_identity_public";
     static final String LEGACY_PRIVATE_KEY_PREF = "pref_identity_private";
-    static final String IN_USE_KEY_ID_PREF      = "pref_identity_in_use_id";
+
+    /**
+     * Id of the identity key temporarily in use while a sticky key encrypted to an older identity key is being
+     * decrypted, or null. Kept in memory on purpose: the swap is only meaningful within one call, and persisting
+     * it meant a crash mid-swap left the app encrypting new sessions with an old key after the next launch.
+     */
+    private static volatile Integer inUseKeyId;
 
     public static boolean hasIdentityKey(@NonNull Context context) {
         return currentRecord(context) != null;
@@ -78,12 +85,12 @@ public class IdentityKeyUtil {
         if (DatabaseFactory.getIdentityKeyDatabase(context).getIdentityKey(keyId) == null) {
             return false;
         }
-        preferences(context).edit().putInt(IN_USE_KEY_ID_PREF, keyId).commit();
+        inUseKeyId = keyId;
         return true;
     }
 
     public static void useActiveIdentityKey(@NonNull Context context) {
-        preferences(context).edit().remove(IN_USE_KEY_ID_PREF).commit();
+        inUseKeyId = null;
     }
 
     private static @NonNull IdentityKeyRecord requireRecord(@NonNull Context context) {
@@ -94,8 +101,8 @@ public class IdentityKeyUtil {
 
     private static @Nullable IdentityKeyRecord currentRecord(@NonNull Context context) {
         migrateLegacyPreferences(context);
-        int inUse = preferences(context).getInt(IN_USE_KEY_ID_PREF, -1);
-        int keyId = inUse >= 0 ? inUse : Preferences.getActiveIdentityKeyId(context);
+        Integer inUse = inUseKeyId;
+        int keyId = inUse != null ? inUse : Preferences.getActiveIdentityKeyId(context);
         if (keyId < 0) return null;
         return DatabaseFactory.getIdentityKeyDatabase(context).getIdentityKey(keyId);
     }
