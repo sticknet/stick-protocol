@@ -31,14 +31,14 @@ public class MySenderKeyStore implements SenderKeyStore {
     @Override
     public void storeSenderKey(SenderKeyName senderKeyName, SenderKeyRecord record) {
         synchronized (FILE_LOCK) {
-            DatabaseFactory.getSenderKeyDatabse(context).insertSenderKey(senderKeyName.hashCode(), record);
+            DatabaseFactory.getSenderKeyDatabse(context).insertSenderKey(senderKeyName, record);
         }
     }
 
     @Override
     public SenderKeyRecord loadSenderKey(SenderKeyName senderKeyName) {
         synchronized (FILE_LOCK) {
-            SenderKeyRecord senderKeyRecord = DatabaseFactory.getSenderKeyDatabse(context).getSenderKey(senderKeyName.hashCode());
+            SenderKeyRecord senderKeyRecord = DatabaseFactory.getSenderKeyDatabse(context).getSenderKey(senderKeyName);
             if (senderKeyRecord == null)
                 senderKeyRecord = new SenderKeyRecord();
             return senderKeyRecord;

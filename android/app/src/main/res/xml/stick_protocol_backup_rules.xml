@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="database" path="stick_protocol.db" />
+    <exclude domain="database" path="stick_protocol.db-journal" />
+    <exclude domain="database" path="stick_protocol.db-wal" />
+    <exclude domain="database" path="stick_protocol.db-shm" />
+    <exclude domain="sharedpref" path="StickProtocol-Preferences.xml" />
+    <exclude domain="sharedpref" path="KEYCHAIN.xml" />
+</full-backup-content>

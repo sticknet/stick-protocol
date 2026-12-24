@@ -268,8 +268,6 @@ public class StickProtocol {
                 IdentityKeyRecord identityKeyRecord = new IdentityKeyRecord(identityKeyId, parseLong(IKJson.getString("timestamp")), ecKeyPair);
                 DatabaseFactory.getIdentityKeyDatabase(context).insertIdentityKey(identityKeyId, identityKeyRecord);
                 if (IKJson.getBoolean("active")) {
-                    IdentityKeyUtil.setActive(context, "pref_identity_public", Base64.encodeBytes(publicKey.serialize()));
-                    IdentityKeyUtil.setActive(context, "pref_identity_private", Base64.encodeBytes(privateKey.serialize()));
                     Preferences.setNextIdentityKeyId(context, identityKeyId + 1);
                     Preferences.setActiveIdentityKeyId(context, identityKeyId);
                     Preferences.setActiveIdentityKeyTimestamp(context, parseLong(IKJson.getString("timestamp")));
@@ -838,15 +836,13 @@ public class StickProtocol {
     public String decryptStickyKey(String senderId, String cipher, int identityKeyId) {
         int activeIdentityKeyId = Preferences.getActiveIdentityKeyId(context);
         // Swap identity key if needed
-        boolean success = true;
-        if (activeIdentityKeyId != identityKeyId)
-            success = swapIdentityKey(identityKeyId);
-        if (!success) return null;
-        String key = decryptTextPairwise(senderId, true, cipher);
-        // Reverse identity key back if was swapped
-        if (activeIdentityKeyId != identityKeyId)
-            swapIdentityKey(activeIdentityKeyId);
-        return key;
+        if (activeIdentityKeyId != identityKeyId && !swapIdentityKey(identityKeyId)) return null;
+        try {
+            return decryptTextPairwise(senderId, true, cipher);
+        } finally {
+            // The swap is in-memory and process-wide; it must not outlive this call, even on an exception.
+            if (activeIdentityKeyId != identityKeyId) swapIdentityKey(activeIdentityKeyId);
+        }
     }
 
     /***
@@ -855,16 +851,11 @@ public class StickProtocol {
      * @param keyId - int
      */
     public boolean swapIdentityKey(int keyId) {
-        IdentityKeyDatabase identityKeyDatabase = DatabaseFactory.getIdentityKeyDatabase(context);
-        IdentityKeyRecord identityKeyRecord = identityKeyDatabase.getIdentityKey(keyId);
-        if (identityKeyRecord == null) {
-            return false;
+        if (keyId == Preferences.getActiveIdentityKeyId(context)) {
+            IdentityKeyUtil.useActiveIdentityKey(context);
+            return DatabaseFactory.getIdentityKeyDatabase(context).getIdentityKey(keyId) != null;
         }
-        String publicKey = Base64.encodeBytes(identityKeyRecord.getKeyPair().getPublicKey().serialize());
-        String privateKey = Base64.encodeBytes(identityKeyRecord.getKeyPair().getPrivateKey().serialize());
-        IdentityKeyUtil.setActive(context, "pref_identity_public", publicKey);
-        IdentityKeyUtil.setActive(context, "pref_identity_private", privateKey);
-        return true;
+        return IdentityKeyUtil.useIdentityKey(context, keyId);
     }
 
 
@@ -1344,6 +1335,7 @@ public class StickProtocol {
      * This method is used to reset the database on a user's device wiping all keys data.
      */
     public void resetDatabase() {
+        IdentityKeyUtil.useActiveIdentityKey(context);
         DatabaseFactory.getInstance(context).resetDatabase(context);
         Preferences.resetPreferences(context);
     }

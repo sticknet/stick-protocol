@@ -16,7 +16,7 @@ android {
     namespace 'com.stiiick.stickprotocol'
 
     defaultConfig {
-        minSdkVersion 19
+        minSdkVersion 23
         targetSdkVersion 33
         versionCode 4
         versionName "1.2.3"
@@ -51,9 +51,6 @@ dependencies {
     api 'net.zetetic:android-database-sqlcipher:4.3.0'
     implementation 'com.stiiick:encoding:1.0.1'
     implementation 'org.greenrobot:eventbus:3.2.0'
-    implementation 'com.fasterxml.jackson.core:jackson-core:2.10.3'
-    implementation 'com.fasterxml.jackson.core:jackson-databind:2.10.3'
-    implementation 'com.fasterxml.jackson.core:jackson-annotations:2.10.3'
     implementation 'com.annimon:stream:1.2.1'
 
     testImplementation 'org.signal:argon2:13.1@aar'
@@ -69,4 +66,9 @@ dependencies {
     testImplementation 'org.powermock:powermock-api-mockito2:2.0.9'
     testImplementation 'org.assertj:assertj-core:3.20.2'
 
+
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test:rules:1.6.1'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'junit:junit:4.13.2'
 }

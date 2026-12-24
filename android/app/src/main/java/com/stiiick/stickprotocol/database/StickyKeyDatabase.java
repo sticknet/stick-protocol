@@ -31,7 +31,7 @@ public class StickyKeyDatabase extends Database {
 
     public static final String CREATE_TABLE = "CREATE TABLE " + TABLE_NAME +
             " (" + ID + " INTEGER PRIMARY KEY, " +
-            STICK_ID + " INTEGER UNIQUE, " +
+            STICK_ID + " TEXT UNIQUE, " +
             KEY + " TEXT NOT NULL);";
     public static final String DROP_TABLE = "DROP TABLE " + TABLE_NAME + ";";
 
