@@ -7,6 +7,8 @@
 
 package com.stiiick.stickprotocol.database;
 
+import com.stiiick.stickprotocol.util.Log;
+
 
 
 import android.content.ContentValues;
@@ -30,6 +32,8 @@ import java.util.LinkedList;
 import java.util.List;
 
 public class IdentityKeyDatabase extends Database {
+
+    private static final String TAG = "IdentityKeyDatabase";
 
     public static final String TABLE_NAME = "identity_prekeys";
 
@@ -66,7 +70,7 @@ public class IdentityKeyDatabase extends Database {
 
                     return new IdentityKeyRecord(keyId, timestamp, new ECKeyPair(publicKey, privateKey));
                 } catch (InvalidKeyException | IOException e) {
-                    e.printStackTrace();
+                    Log.e(TAG, "unexpected", e);
                 }
             }
         }
@@ -88,7 +92,7 @@ public class IdentityKeyDatabase extends Database {
 
                     results.add(new IdentityKeyRecord(keyId, timestamp, new ECKeyPair(publicKey, privateKey)));
                 } catch (InvalidKeyException | IOException e) {
-                    e.printStackTrace();
+                    Log.e(TAG, "unexpected", e);
                 }
             }
         }

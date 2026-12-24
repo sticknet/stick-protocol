@@ -8,7 +8,7 @@
 package com.stiiick.stickprotocol.database;
 
 import android.content.Context;
-import android.util.Log;
+import com.stiiick.stickprotocol.util.Log;
 
 //import net.sqlcipher.database.SQLiteDatabase;
 import net.sqlcipher.database.SQLiteDatabase;

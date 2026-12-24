@@ -7,6 +7,8 @@
 
 package com.stiiick.stickprotocol.database;
 
+import com.stiiick.stickprotocol.util.Log;
+
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
@@ -25,6 +27,8 @@ import java.util.LinkedList;
 import java.util.List;
 
 public class SessionDatabase extends Database {
+
+    private static final String TAG = "SessionDatabase";
 
 
     public static final String TABLE_NAME = "sessions";
@@ -67,7 +71,7 @@ public class SessionDatabase extends Database {
                 try {
                     return new SessionRecord(cursor.getBlob(cursor.getColumnIndexOrThrow(RECORD)));
                 } catch (IOException e) {
-                    e.printStackTrace();
+                    Log.e(TAG, "unexpected", e);
                 }
             }
         }
@@ -90,7 +94,7 @@ public class SessionDatabase extends Database {
                             cursor.getInt(cursor.getColumnIndexOrThrow(DEVICE)),
                             new SessionRecord(cursor.getBlob(cursor.getColumnIndexOrThrow(RECORD)))));
                 } catch (IOException e) {
-                    e.printStackTrace();
+                    Log.e(TAG, "unexpected", e);
                 }
             }
         }
@@ -110,7 +114,7 @@ public class SessionDatabase extends Database {
                             cursor.getInt(cursor.getColumnIndexOrThrow(DEVICE)),
                             new SessionRecord(cursor.getBlob(cursor.getColumnIndexOrThrow(RECORD)))));
                 } catch (IOException e) {
-                    e.printStackTrace();
+                    Log.e(TAG, "unexpected", e);
                 }
             }
         }

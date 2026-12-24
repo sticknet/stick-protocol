@@ -23,7 +23,6 @@ Changed
 - The library manifest sets `allowBackup="false"` and excludes the database and the
   library's preferences from backups and device transfers.
 - Build: the repository's `gradle.properties` no longer pins a machine-specific JDK path.
-
 - A sealed database secret the device's Keystore cannot open (preferences restored or
   transferred from another device, or a lost Keystore entry) no longer fails every launch:
   the unreadable database is discarded, the library's preferences are reset and a new secret
@@ -34,6 +33,31 @@ Changed
   SharedPreferences is settled before a rotation, is deleted unread when no account is
   active (judged by the registration id, since the old logout left the active id at 0), and
   the next-id counter is kept ahead of every stored key.
+- File encryption streams from file to file instead of holding the plaintext in memory
+  twice, closes the cipher stream before the destination so the final block and MAC are
+  written, and `decryptBlob` / `decryptFile` / `decryptFilePairwise` take the plaintext size
+  so the decrypted file is cut at its real end instead of keeping the padding (A6, A12, R15).
+- Concatenated secrets are checked for length before they are sliced (A11).
+- `PaddingInputStream` zero-fills the padding on bulk reads; it used to return the buffer as
+  it was, so the padding repeated the plaintext bytes read just before it.
+- The static path and the public `setPathForTesting` hook are gone; `StickProtocol` holds its
+  context and path as instance state (A13).
+- All logging goes through `util.Log`, which is silent unless the integrating app is
+  debuggable; the 28 `printStackTrace` calls are gone (A14).
+- `resetPreferences` removes keys instead of writing ints over long timestamps, which threw on
+  the next read after a reset. `reInitialize` stores the password under the same Keychain
+  service name every reader uses.
+- `reinitMyStickySession` never rewinds: when this device already holds the chain at or beyond
+  the server's step, the local state is kept (R9 client half).
+- `reEncryptKeys(bundle, currentPassword, newPassword, progress)` re-encrypts the server's full
+  key bundle, so keys created on another device are covered (WP1.5 client half).
+- Review follow-ups: concatenated secrets are checked by decoded byte length, not character
+  count; `decryptBlob` writes to a sibling file and moves it into place, so in-place decryption
+  works and nothing at the output path is touched on failure; `encryptBlob` closes its
+  destination when the cipher stream fails to open; the MAC verifier and the length streams use
+  long counters; the bundle re-encryption refuses a recovered key that is not 32 bytes or does
+  not match the entry's public key; every operation on the account's own sender-key chains is
+  serialised with the never-rewind decision; the logger has no runtime enable switch.
 
 Added
 - Instrumented tests (`app/src/androidTest`): version-1 database upgrades with every row

@@ -7,6 +7,8 @@
 
 package com.stiiick.stickprotocol.recipient;
 
+import com.stiiick.stickprotocol.util.Log;
+
 import android.annotation.SuppressLint;
 import android.content.Context;
 
@@ -20,6 +22,8 @@ import com.stiiick.stickprotocol.util.SignalExecutors;
 import java.util.Map;
 
 public final class LiveRecipientCache {
+
+    private static final String TAG = "LiveRecipientCache";
 
 
     private static final int CACHE_MAX      = 1000;
@@ -51,7 +55,7 @@ public final class LiveRecipientCache {
                 try {
                     newLive.resolve();
                 } catch (Error e) {
-                    e.printStackTrace();
+                    Log.e(TAG, "unexpected", e);
                 }
             });
 

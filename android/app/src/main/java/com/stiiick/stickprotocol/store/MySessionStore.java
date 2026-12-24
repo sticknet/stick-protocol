@@ -8,7 +8,7 @@
 package com.stiiick.stickprotocol.store;
 
 import android.content.Context;
-import android.util.Log;
+import com.stiiick.stickprotocol.util.Log;
 
 import androidx.annotation.NonNull;
 

@@ -7,6 +7,8 @@
 
 package com.stiiick.stickprotocol.database;
 
+import com.stiiick.stickprotocol.util.Log;
+
 
 import android.content.ContentValues;
 import android.content.Context;
@@ -31,6 +33,8 @@ import java.util.LinkedList;
 import java.util.List;
 
 public class OneTimePreKeyDatabase extends Database {
+
+    private static final String TAG = "OneTimePreKeyDatabase";
 
 
     public  static final String TABLE_NAME  = "one_time_prekeys";
@@ -64,7 +68,7 @@ public class OneTimePreKeyDatabase extends Database {
 
                     return new PreKeyRecord(keyId, new ECKeyPair(publicKey, privateKey));
                 } catch (InvalidKeyException | IOException e) {
-                    e.printStackTrace();
+                    Log.e(TAG, "unexpected", e);
                 }
             }
         }
@@ -85,7 +89,7 @@ public class OneTimePreKeyDatabase extends Database {
                     ECPrivateKey privateKey = Curve.decodePrivatePoint(Base64.decode(cursor.getString(cursor.getColumnIndexOrThrow(PRIVATE_KEY))));
                     results.add(new PreKeyRecord(keyId, new ECKeyPair(publicKey, privateKey)));
                 } catch (InvalidKeyException | IOException e) {
-                    e.printStackTrace();
+                    Log.e(TAG, "unexpected", e);
                 }
             }
         }

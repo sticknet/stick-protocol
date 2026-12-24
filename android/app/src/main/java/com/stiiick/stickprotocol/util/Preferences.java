@@ -137,17 +137,23 @@ public class Preferences {
         setLongPrefrence(context, ACTIVE_IDENTITY_KEY_TIMESTAMP, value);;
     }
 
+    /**
+     * Clears every preference the library owns. Keys are removed rather than overwritten: the timestamps are read
+     * with getLong, and writing them back as ints made the next read throw ClassCastException after a reset.
+     */
     public static void resetPreferences(Context context) {
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putInt(NEXT_IDENTITY_KEY_ID, 0).apply();
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putInt(NEXT_SIGNED_PRE_KEY_ID, 0).apply();
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putInt(NEXT_PRE_KEY_ID, 0).apply();
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putInt(ACTIVE_IDENTITY_KEY_ID, 0).apply();
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putInt(ACTIVE_SIGNED_PRE_KEY_ID, 0).apply();
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putInt(ACTIVE_IDENTITY_KEY_TIMESTAMP, 0).apply();
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putInt(ACTIVE_SIGNED_PRE_KEY_TIMESTAMP, 0).apply();
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putInt(LOCAL_REGISTRATION_ID_PREF, 0).apply();
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putString("userId", "").apply();
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putString("oneTimeId", "").apply();
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .remove(NEXT_IDENTITY_KEY_ID)
+                .remove(NEXT_SIGNED_PRE_KEY_ID)
+                .remove(NEXT_PRE_KEY_ID)
+                .remove(ACTIVE_IDENTITY_KEY_ID)
+                .remove(ACTIVE_SIGNED_PRE_KEY_ID)
+                .remove(ACTIVE_IDENTITY_KEY_TIMESTAMP)
+                .remove(ACTIVE_SIGNED_PRE_KEY_TIMESTAMP)
+                .remove(LOCAL_REGISTRATION_ID_PREF)
+                .remove("userId")
+                .remove("oneTimeId")
+                .apply();
     }
 
 }

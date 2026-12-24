@@ -7,6 +7,8 @@
 
 package com.stiiick.stickprotocol.database;
 
+import com.stiiick.stickprotocol.util.Log;
+
 
 
 import android.content.ContentValues;
@@ -31,6 +33,8 @@ import java.util.LinkedList;
 import java.util.List;
 
 public class SignedPreKeyDatabase extends Database {
+
+    private static final String TAG = "SignedPreKeyDatabase";
 
     public static final String TABLE_NAME = "signed_prekeys";
 
@@ -70,7 +74,7 @@ public class SignedPreKeyDatabase extends Database {
 
                     return new SignedPreKeyRecord(keyId, timestamp, new ECKeyPair(publicKey, privateKey), signature);
                 } catch (InvalidKeyException | IOException e) {
-                    e.printStackTrace();
+                    Log.e(TAG, "unexpected", e);
                 }
             }
         }
@@ -93,7 +97,7 @@ public class SignedPreKeyDatabase extends Database {
 
                     results.add(new SignedPreKeyRecord(keyId, timestamp, new ECKeyPair(publicKey, privateKey), signature));
                 } catch (InvalidKeyException | IOException e) {
-                    e.printStackTrace();
+                    Log.e(TAG, "unexpected", e);
                 }
             }
         }

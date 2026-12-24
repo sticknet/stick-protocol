@@ -11,7 +11,7 @@ import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyInfo;
 import android.text.TextUtils;
-import android.util.Log;
+import com.stiiick.stickprotocol.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
