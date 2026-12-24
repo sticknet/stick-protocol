@@ -21,6 +21,15 @@ Changed
   given (H6).
 - `getActiveStickId` returns `{ exists, stickId, step }` and reports a missing session (the
   server's 404 since library 1.3.1) instead of throwing.
+- `getStickId` accepts the `individual` party type (which the server knows and the app sends)
+  and null member lists; `type group` without a group is a typed error instead of a TypeError.
+- Bundles are checked for every field the native library reads (`userId`, `localId`,
+  `signedPreKeyId`, and `preKeyId` with `preKey` as a pair); `null` for the pair means no
+  one-time PreKey. Standard sender keys must be strings. A null from `createStickySession` is a
+  typed error and nothing is uploaded.
+- `uploadPendingKey` with a one-time id makes no request (before, it fetched a bundle for an id
+  the server cannot resolve).
+- `TDecryptionSenderKey.ofUser`/`forUser` (were misspelt).
 - The package builds: `main` and `types` point into `dist/`, a `build` script, `prepublishOnly`,
   `files`, declarations on, repository URLs corrected (H7).
 

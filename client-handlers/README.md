@@ -30,9 +30,10 @@ sit between the handlers and the server, and both are the integrator's `axios` i
 - **Responses** must arrive camelCased (`stickId`, `bundlesToFetch`, `senderKey`, `identityKeyId`); the supplied
   `axios` converts them.
 
-The handlers validate the shape of every response field they read and throw `StickProtocolHandlersError`
-(with `endpoint` and `field`) when it is not what the server library documents, instead of failing later on an
-undefined value.
+The handlers validate the shape of every response field they read, and of every bundle field the native library
+reads, and throw `StickProtocolHandlersError` (with `endpoint` and `field`) when it is not what the server library
+documents, instead of failing later on an undefined value. A result of the native library that is not a key
+(`createStickySession` answering null) is reported the same way.
 
 | Endpoint | Method | Sent by | Body or params | Read from the response |
 |---|---|---|---|---|
@@ -52,6 +53,14 @@ Every bundle fetch for a sticky session carries the session's `stickId`, so the 
 session membership: members of a Party who are neither connected nor in a common group with the caller are still
 participants of the session.
 
+## Parties
+
+`getStickId(groups, connections, isProfile, type)` takes the party types the server distinguishes: `group` (one
+group), `multi` (a set of groups and connections; with `isProfile`, the caller's connections and the caller) and
+`individual` (the caller alone). Member lists may be null when the type does not read them. Ids are used as keys of
+request objects (`keys`, `keysToUpload`), so they must survive the integrator's casing conversion: lower-case ids
+such as UUIDs do.
+
 ## Pending sender keys
 
 `canDecrypt` takes the integrator's `fetchingSenderKeys` map, keyed by `stickId + memberId`. The flag is set when the
@@ -62,7 +71,8 @@ memberId)` before calling `canDecrypt` again. Every other outcome, including a f
 ## Identifying members
 
 `uploadPendingKey(memberId, stickId, memberIdKind)` takes `'user'` or `'oneTime'`. A sticky session's sender key is
-uploaded only for a user id. Without the kind the pre-1.3.0 heuristic (36 characters means a user id) is used;
+uploaded only for a user id; for a one-time id the method does nothing (standard sessions are served by
+`checkStandardSessionKeys`). Without the kind the pre-1.3.0 heuristic (36 characters means a user id) is used;
 pass the kind.
 
 ## Development

@@ -52,7 +52,7 @@ function handlers(axios: any, protocol: any) {
     return new StickProtocolHandlers(protocol, { axios, userId: USER, userOneTimeId: 'otid', URL: 'https://example.test', token: 'Token t' });
 }
 
-const bundle = (preKeyId?: number) => ({ identityKeyId: 3, identityKey: 'ik', signedPreKey: 'spk', signature: 'sig', signedPreKeyId: 1, localId: 5, userId: OTHER, ...(preKeyId === undefined ? {} : { preKeyId }) });
+const bundle = (preKeyId?: number): any => ({ identityKeyId: 3, identityKey: 'ik', signedPreKey: 'spk', signature: 'sig', signedPreKeyId: 1, localId: 5, userId: OTHER, ...(preKeyId === undefined ? {} : { preKeyId, preKey: 'pk' }) });
 
 test('bundle fetches carry the stick id, as a body field and as a query parameter', async () => {
     const axios = fakeAxios({
@@ -84,8 +84,9 @@ test('pending key upload decides by the explicit kind, with the length heuristic
     const sph = handlers(axios, fakeProtocol());
     await sph.uploadPendingKey('short-id', STICK_ID, 'user');
     assert.equal(axios.calls.filter((c) => c.url.endsWith('/api/upload-sk/')).length, 1, 'explicit user kind uploads');
+    const before = axios.calls.length;
     await sph.uploadPendingKey(OTHER, STICK_ID, 'oneTime');
-    assert.equal(axios.calls.filter((c) => c.url.endsWith('/api/upload-sk/')).length, 1, 'explicit one-time kind never uploads');
+    assert.equal(axios.calls.length, before, 'explicit one-time kind makes no request at all');
     await sph.uploadPendingKey(OTHER, STICK_ID);
     assert.equal(axios.calls.filter((c) => c.url.endsWith('/api/upload-sk/')).length, 2, 'fallback: 36 characters is a user');
 });
@@ -142,11 +143,52 @@ test('malformed server responses are reported as typed errors', async () => {
     const sph = handlers(fakeAxios({
         '/api/fetch-pkbs/': () => ({ bundles: 'nope', usersId: [OTHER] }),
         '/api/fetch-uploaded-sks/': () => ({ stickId: 42 }),
-        '/api/fetch-pkb/': () => ({ identityKeyId: 3 }),
+        '/api/fetch-pkb/': () => { const b = bundle(1); delete b.identityKey; return b; },
     }), fakeProtocol());
     await assert.rejects(() => sph.uploadSenderKeys(STICK_ID, [OTHER]), (e: any) => e instanceof StickProtocolHandlersError && e.endpoint === 'fetch-pkbs' && e.field === 'bundles');
     await assert.rejects(() => sph.getStickId([], [], false, 'self'), (e: any) => e instanceof StickProtocolHandlersError && e.field === 'stickId');
     await assert.rejects(() => sph.checkPairwiseSession(OTHER, 'otid-2'), (e: any) => e instanceof StickProtocolHandlersError && /identityKey$/.test(e.field));
+});
+
+test('a bundle is checked for everything the native library reads from it', async () => {
+    let answer: any;
+    const axios = fakeAxios({ '/api/fetch-pkb/': () => answer });
+    const protocol = fakeProtocol({ initPairwiseSession: async (b: any) => { protocol.bundle = b; return true; } });
+    const sph = handlers(axios, protocol);
+    const rejects = (field: RegExp) => assert.rejects(() => sph.checkPairwiseSession(OTHER, 'otid'), (e: any) => e instanceof StickProtocolHandlersError && field.test(e.field));
+    answer = { ...bundle(1), localId: '5' }; await rejects(/localId$/);
+    answer = { ...bundle(1), signedPreKeyId: undefined }; await rejects(/signedPreKeyId$/);
+    answer = { ...bundle(), preKeyId: 4 }; await rejects(/preKey$/);                 // id without the key
+    answer = { ...bundle(), preKey: 'pk' }; await rejects(/preKeyId$/);              // key without the id
+    answer = { ...bundle(), preKeyId: null, preKey: null };                          // exhausted pool, spelled with nulls
+    await sph.checkPairwiseSession(OTHER, 'otid');
+    assert.equal('preKeyId' in protocol.bundle, false);
+    assert.equal(protocol.bundle.userId, 'otid', 'pairwise sessions of standard groups are addressed by one-time id');
+});
+
+test('getStickId accepts the party types the server knows, with null member lists', async () => {
+    const axios = fakeAxios({ '/api/fetch-uploaded-sks/': () => ({ stickId: STICK_ID, partyId: 'p' }) });
+    const sph = handlers(axios, fakeProtocol());
+    const result = await sph.getStickId(null, null, true, 'individual');
+    assert.deepEqual(axios.calls[0].body, { groupsIds: [], connectionsIds: [], isSticky: true, isProfile: true, type: 'individual' });
+    assert.deepEqual(result, { partyId: 'p', stickId: STICK_ID, groupsIds: [], connectionsIds: [] });
+    await sph.getStickId([{ id: 'g1' }], null, false, 'group');
+    assert.deepEqual(axios.calls[1].body.groupsIds, ['g1']);
+    await sph.getStickId(null, [OTHER, { id: USER }], true, 'multi');
+    assert.deepEqual(axios.calls[2].body.connectionsIds, [OTHER, USER, USER]);
+    await assert.rejects(() => sph.getStickId(null, null, false, 'group'), (e: any) => e instanceof StickProtocolHandlersError && e.field === 'groups');
+});
+
+test('a native result that is not a key is a typed error and nothing is uploaded', async () => {
+    const axios = fakeAxios({
+        '/api/fetch-pkbs/': () => ({ bundles: { [USER]: bundle(12) }, usersId: [USER] }),
+        '/api/upload-sks/': () => ({ success: true }),
+        '/api/fetch-standard-sks/': () => ({ senderKeys: { otid2: { not: 'a string' } } }),
+    });
+    const sph = handlers(axios, fakeProtocol({ createStickySession: async () => null }));
+    await assert.rejects(() => sph.uploadSenderKeys(STICK_ID, [USER]), (e: any) => e instanceof StickProtocolHandlersError && e.endpoint === 'createStickySession');
+    assert.equal(axios.calls.filter((c) => c.url.endsWith('/api/upload-sks/')).length, 0);
+    await assert.rejects(() => sph.fetchStandardSenderKey(STICK_ID, 'g', 'otid2'), (e: any) => e instanceof StickProtocolHandlersError && e.endpoint === 'fetch-standard-sks');
 });
 
 test('getActiveStickId reports a missing session instead of throwing', async () => {
