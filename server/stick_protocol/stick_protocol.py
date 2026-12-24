@@ -4,6 +4,7 @@
 #   LICENSE file in the root directory of this source tree.
 
 import uuid, hashlib
+from datetime import timedelta
 
 from django.db import transaction
 from django.utils import timezone
@@ -78,8 +79,10 @@ class StickProtocol():
         """
         user_id = data['user_id']
         user = self.User.objects.get(id=user_id)
-        identity_key = IdentityKey.objects.get(user=user, active=True)
-        signed_pre_key = SignedPreKey.objects.get(user=user, active=True)
+        identity_key = self.active_identity_key(user)
+        signed_pre_key = self.active_signed_pre_key(user)
+        if identity_key is None or signed_pre_key is None:
+            raise IdentityKey.DoesNotExist('user %s has no active key material' % user_id)
         pre_key = PreKey.objects.filter(user=user, used=False).first()
         PKB = {
             'identity_key': identity_key.public,
@@ -114,15 +117,14 @@ class StickProtocol():
 
         to_be_removed = []
         for id in users_id:
-            # If a non-existent user_id was provided, then their id must be removed from the list
-            try:
-                identity_key = IdentityKey.objects.get(user__id=id, active=True)
-            except:
+            # A user id that does not exist, or has no active key material yet, is left out of the result.
+            user = self.User.objects.filter(id=id).first()
+            identity_key = self.active_identity_key(user) if user else None
+            signed_pre_key = self.active_signed_pre_key(user) if user else None
+            if user is None or identity_key is None or signed_pre_key is None:
                 to_be_removed.append(id)
                 continue
-            signed_pre_key = SignedPreKey.objects.get(user__id=id, active=True)
             pre_key = PreKey.objects.filter(user__id=id, used=False).first()
-            user = self.User.objects.get(id=id)
             PKB = {
                 'identity_key': identity_key.public,
                 'identity_key_id': identity_key.key_id,
@@ -159,7 +161,7 @@ class StickProtocol():
             is_invitation = data['is_invitation']
         try:
             member = self.User.objects.get(id=member_id)
-        except:
+        except self.User.DoesNotExist:
             member = self.User.objects.filter(one_time_id=member_id).first()
             if not member:
                 return {'party_exists': False}
@@ -252,28 +254,66 @@ class StickProtocol():
         The integrating server is expected to call this before `get_pre_key_bundle` / `get_pre_key_bundles`, and
         to meter those endpoints per caller on top of it.
         """
-        if str(member_id) == str(user.id):
-            return True
-        member = self.User.objects.filter(id=member_id).first()
-        if not member:
-            return False
-        if user in member.blocked.all():
-            return False
-        if isinstance(stick_id, str) and stick_id:
-            caller_in_session, _ = self.check_stick_id_authorization(user, stick_id)
-            member_in_session, _ = self.check_stick_id_authorization(member, stick_id)
-            if caller_in_session and member_in_session:
-                return True
-        if member in user.connections.all() or user in member.connections.all():
-            return True
-        user_group_ids = user.groups.values_list('id', flat=True)
-        if member.groups.filter(id__in=user_group_ids).exists():
-            return True
-        if member.invited_groups.filter(id__in=user_group_ids).exists():
-            return True
-        if user.invited_groups.filter(id__in=member.groups.values_list('id', flat=True)).exists():
-            return True
-        return False
+        return str(member_id) in self.is_authorized_for_many(user, [member_id], stick_id)
+
+    def is_authorized_for_many(self, user, member_ids, stick_id=None):
+        """
+        The bulk form of `is_authorized_for`: the subset of `member_ids` (as strings) that `user` may fetch key
+        material for, by the same rule, in a bounded number of queries (each relation is one query filtered to the
+        targets, plus one pass over the session's participants when a `stick_id` is given and some target is not
+        otherwise related). Integrating servers should use this for multi-target fetches.
+        """
+        targets = {str(m) for m in member_ids}
+        allowed = set()
+        me = str(user.id)
+        if me in targets:
+            allowed.add(me)
+            targets.discard(me)
+        if not targets:
+            return allowed
+
+        def ids(queryset, field='id'):
+            return set(map(str, queryset.values_list(field, flat=True)))
+
+        blocked_by = ids(self.User.objects.filter(id__in=targets, blocked=user))
+        candidates = targets - blocked_by
+        if not candidates:
+            return allowed
+        allowed |= ids(user.connections.filter(id__in=candidates))
+        allowed |= ids(self.User.objects.filter(id__in=candidates, connections=user))
+        my_groups = user.groups.values_list('id', flat=True)
+        my_invited = user.invited_groups.values_list('id', flat=True)
+        allowed |= ids(self.User.objects.filter(id__in=candidates, groups__in=my_groups).distinct())
+        allowed |= ids(self.User.objects.filter(id__in=candidates, invited_groups__in=my_groups).distinct())
+        allowed |= ids(self.User.objects.filter(id__in=candidates, groups__in=my_invited).distinct())
+        remaining = candidates - allowed
+        if remaining and isinstance(stick_id, str) and stick_id:
+            participants = self.session_member_ids(stick_id)
+            if me in participants:
+                allowed |= remaining & participants
+        return allowed
+
+    def session_member_ids(self, stick_id):
+        """
+        The ids (as strings) of every user who is a participant of the session named by `stick_id`, by the rule
+        `check_stick_id_authorization` applies to one user: the members of the group, or for a Party its owner, the
+        owner's connections, the users on its connections list and the members of its groups. Empty when the
+        stick_id names neither a group nor a Party. Invitees are not participants; `check_stick_id_authorization`
+        admits them only with `is_invitation`.
+        """
+        container_id = stick_id[:36]
+        group = self.Group.objects.filter(id=container_id).first()
+        if group:
+            return set(map(str, self.User.objects.filter(groups=group).values_list('id', flat=True)))
+        party = Party.objects.filter(id=container_id).first()
+        if not party:
+            return set()
+        members = set(map(str, party.connections.values_list('id', flat=True)))
+        if party.user_id:
+            members.add(str(party.user_id))
+            members |= set(map(str, party.user.connections.values_list('id', flat=True)))
+        members |= set(map(str, self.User.objects.filter(groups__in=party.groups.all()).values_list('id', flat=True)))
+        return members
 
     def update_chain_step(self, user, stick_id, step):
         """
@@ -454,9 +494,12 @@ class StickProtocol():
         its current step.
         """
         party_id = data['party_id']
-        sender_keys = EncryptionSenderKey.objects.filter(party_id=party_id, user=current_user).order_by('-chain_id')
-        active_sender_key = sender_keys[0]
-        response_dict = {}
+        active_sender_key = EncryptionSenderKey.objects.filter(party_id=party_id, user=current_user).order_by('-chain_id').first()
+        if active_sender_key is None:
+            # The user has no sticky session for this party. Reported, not raised: the integrating server answers
+            # with a not-found status and the client creates the session first.
+            return {'exists': False}
+        response_dict = {'exists': True}
         if active_sender_key.step < self.session_life_cycle:
             chain_id = active_sender_key.chain_id
             response_dict['step'] = active_sender_key.step
@@ -470,7 +513,8 @@ class StickProtocol():
         This method is used to save a SenderKey of a sticky session for a user. Typically used when a user
         receives a `PendingKey` request.
         """
-        pre_key = PreKey.objects.get(key_id=data['pre_key_id'], user__id=data['for_user'])
+        # The PreKey row may be gone (pruned after its grace period); the sender key is stored without the link.
+        pre_key = PreKey.objects.filter(key_id=data['pre_key_id'], user__id=data['for_user']).first()
         for_user = self.User.objects.get(id=data['for_user'])
         identity_key = IdentityKey.objects.get(key_id=data['identity_key_id'], user__id=data['for_user'])
         decrypting_sender_key = DecryptionSenderKey.objects.create(key=data['key'],
@@ -488,7 +532,7 @@ class StickProtocol():
         keys = data['keys']
         for id in users_id:
             sender_key = keys[id]
-            pre_key = PreKey.objects.get(key_id=sender_key['pre_key_id'], user__id=id)
+            pre_key = PreKey.objects.filter(key_id=sender_key['pre_key_id'], user__id=id).first()
             identity_key = IdentityKey.objects.get(key_id=sender_key['identity_key_id'], user__id=id)
             if id != user.id:  # Other user? Create a DSK
                 for_user = self.User.objects.get(id=sender_key['for_user'])
@@ -514,27 +558,82 @@ class StickProtocol():
 
     def update_active_spk(self, data, user):
         """
-        This method is used to update the active signed prekey for a user
+        Makes the uploaded signed prekey the user's active one. Runs in one transaction: every active key is
+        deactivated first, then the new one is written, so there is never a moment with two active keys or none.
+        An upload that repeats an existing key_id (a client retry) updates that row instead of adding a second.
         """
-        SignedPreKey.objects.create(user=user, public=data['public'], signature=data['signature'],
-                                    key_id=data['id'], cipher=data['cipher'], salt=data['salt'],
-                                    timestamp=data['timestamp'], active=True)
-        old_spk = SignedPreKey.objects.filter(user=user, active=True).first()
-        if old_spk:
-            old_spk.active = False
-            old_spk.save()
+        self._rotate(SignedPreKey, user, data, ('public', 'signature', 'cipher', 'salt', 'timestamp'))
 
     def update_active_ik(self, data, user):
         """
-        This method is used to update the active identity key for a user
+        Makes the uploaded identity key the user's active one; same guarantees as `update_active_spk`.
         """
-        IdentityKey.objects.create(user=user, public=data['public'],
-                                   key_id=data['id'], cipher=data['cipher'], salt=data['salt'],
-                                   timestamp=data['timestamp'], active=True)
-        old_ik = IdentityKey.objects.filter(user=user, active=True).first()
-        if old_ik:
-            old_ik.active = False
-            old_ik.save()
+        self._rotate(IdentityKey, user, data, ('public', 'cipher', 'salt', 'timestamp'))
+
+    @staticmethod
+    def _rotate(model, user, data, fields):
+        values = {field: data[field] for field in fields}
+        with transaction.atomic():
+            model.objects.filter(user=user, active=True).update(active=False)
+            existing = model.objects.filter(user=user, key_id=data['id']).order_by('-id').first()
+            if existing:
+                for field, value in values.items():
+                    setattr(existing, field, value)
+                existing.active = True
+                existing.save()
+            else:
+                model.objects.create(user=user, key_id=data['id'], active=True, **values)
+
+    @staticmethod
+    def active_identity_key(user):
+        """
+        The user's active identity key, or None. Should more than one be marked active (a rotation interrupted
+        before 1.3.1 could leave that), the newest keeps the flag and the others lose it, so callers never meet
+        MultipleObjectsReturned.
+        """
+        return StickProtocol._single_active(IdentityKey, user)
+
+    @staticmethod
+    def active_signed_pre_key(user):
+        """The user's active signed prekey, or None; heals duplicates like `active_identity_key`."""
+        return StickProtocol._single_active(SignedPreKey, user)
+
+    @staticmethod
+    def _single_active(model, user):
+        active = list(model.objects.filter(user=user, active=True).order_by('-id'))
+        if not active:
+            return None
+        if len(active) > 1:
+            model.objects.filter(id__in=[key.id for key in active[1:]]).update(active=False)
+        return active[0]
+
+    @staticmethod
+    def prune_pre_keys(older_than_days=7, apply=False, now=None):
+        """
+        Deletes used PreKeys that nothing references and that were used more than `older_than_days` ago.
+
+        Since 1.3.0 a fetched PreKey is marked used and stamped with `used_at` instead of being deleted, because a
+        PreKey that wrapped a sender key must survive: its private part is what lets the owner re-establish that
+        sticky session on a new device. Such a PreKey is referenced by an EncryptionSenderKey or a
+        DecryptionSenderKey and is never deleted here. A used PreKey that no sender key references was consumed by
+        a standard session and is only taking up space once the session is established; the grace period covers
+        the window between the fetch and the upload of the sender key.
+
+        PreKeys marked used before 1.3.0 carry no `used_at`; the first applying run stamps them with the current
+        time, so they age from then. With `apply` False nothing is written and the counts describe what a run
+        would do. Returns `{'stamped': n, 'candidates': n, 'deleted': n}`.
+        """
+        now = now or timezone.now()
+        unstamped = PreKey.objects.filter(used=True, used_at__isnull=True)
+        candidates = PreKey.objects.filter(used=True, used_at__lt=now - timedelta(days=older_than_days),
+                                           esk_pk__isnull=True, dsk_pk__isnull=True)
+        if not apply:
+            return {'stamped': unstamped.count(), 'candidates': candidates.count(), 'deleted': 0}
+        with transaction.atomic():
+            stamped = unstamped.update(used_at=now)
+            to_delete = candidates.count()
+            deleted, _ = candidates.delete()
+        return {'stamped': stamped, 'candidates': to_delete, 'deleted': deleted}
 
     def verify_password_and_get_keys(self, data, user):
         """
@@ -591,6 +690,7 @@ class StickProtocol():
                 device = self.Device.objects.create(user=user, device_id=data['device_id'], name=data['device_name'], chat_id=uuid.uuid4())
             else:
                 device.chat_id = uuid.uuid4()
+                device.save(update_fields=['chat_id'])
             bundle['one_time_id'] = device.chat_id
             return {'bundle': bundle, 'verify': True}
         else:

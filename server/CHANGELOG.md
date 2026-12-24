@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.3.1
+
+Server-side part of the fixes that followed the external security audit (revision 1.2): the
+low-severity findings S7 to S11, the retention command announced in 1.3.0, and bulk forms of the
+authorisation rule.
+
+Added
+- `StickProtocol.prune_pre_keys(older_than_days=7, apply=False)` and the management command
+  `prune_pre_keys [--days N] [--apply]`: delete used PreKeys that no sender key references and
+  that were used more than the grace period ago. PreKeys referenced by an Encryption- or
+  DecryptionSenderKey are never deleted: their private part re-establishes the sticky session on
+  a new device. PreKeys marked used before 1.3.0 have no `used_at`; the first applying run stamps
+  them. Without `--apply` the command only reports.
+- `StickProtocol.is_authorized_for_many(user, member_ids, stick_id=None)`: the subset of
+  `member_ids` the user may fetch key material for, in a bounded number of queries, and
+  `StickProtocol.session_member_ids(stick_id)`: the participants of a session. `is_authorized_for`
+  is now defined through them, so the single and bulk forms cannot disagree.
+- `StickProtocol.active_identity_key(user)` and `active_signed_pre_key(user)`: the active key,
+  healing a state with more than one active key by keeping the newest.
+
+Changed
+- `update_active_ik` and `update_active_spk` run in one transaction, deactivate the old key before
+  writing the new one, and treat an upload that repeats an existing key_id as an update, so a
+  client retry cannot leave two active keys (S9).
+- `get_active_stick_id` returns `{'exists': False}` when the user has no sticky session for the
+  party, instead of raising IndexError (S10). The integrating server should answer not-found.
+- `verify_password_and_get_keys` saves the one-time id it assigns to a known device; before, the
+  login response carried an id the server had not stored (S8).
+- `process_sender_key` and `process_sender_keys` accept a sender key whose PreKey row the server
+  no longer holds (pruned); the key is stored without the link.
+- `get_sender_key` and `get_pre_key_bundles` catch the exceptions they mean instead of everything
+  (S11). `get_pre_key_bundles` also leaves out a user without active key material instead of
+  raising on it.
+
+Request validation (S7) is the integrating server's part: shapes are checked at the API layer
+before these methods are called.
+
 ## 1.3.0
 
 Server-side part of the fixes that followed the external security audit (revision 1.2)
