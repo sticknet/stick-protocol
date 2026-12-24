@@ -96,6 +96,10 @@
 		0710182D260741D900CD0E47 /* SignalStorage.h in Headers */ = {isa = PBXBuildFile; fileRef = 071017AB260741D900CD0E47 /* SignalStorage.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		0710182E260741D900CD0E47 /* SessionStore.h in Headers */ = {isa = PBXBuildFile; fileRef = 071017AC260741D900CD0E47 /* SessionStore.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		0710182F260741D900CD0E47 /* IdentityKeyStore.h in Headers */ = {isa = PBXBuildFile; fileRef = 071017AD260741D900CD0E47 /* IdentityKeyStore.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		A1C0DE0000000000000000C2 /* StickProtocolCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0000000000000000C1 /* StickProtocolCore.swift */; };
+		A1C0DE0000000000000000C3 /* StickProtocolCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0000000000000000C1 /* StickProtocolCore.swift */; };
+		A1C0DE0000000000000000C4 /* StickProtocolCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0000000000000000C1 /* StickProtocolCore.swift */; };
+		A1C0DE0000000000000000C6 /* StickProtocolCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0000000000000000C5 /* StickProtocolCoreTests.swift */; };
 		07101830260741D900CD0E47 /* StickProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 071017AE260741D900CD0E47 /* StickProtocol.swift */; };
 		07101831260741D900CD0E47 /* StickProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 071017AE260741D900CD0E47 /* StickProtocol.swift */; };
 		07101836260741D900CD0E47 /* EncryptionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 071017B1260741D900CD0E47 /* EncryptionManager.swift */; };
@@ -234,6 +238,8 @@
 		071017AB260741D900CD0E47 /* SignalStorage.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SignalStorage.h; sourceTree = "<group>"; };
 		071017AC260741D900CD0E47 /* SessionStore.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SessionStore.h; sourceTree = "<group>"; };
 		071017AD260741D900CD0E47 /* IdentityKeyStore.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IdentityKeyStore.h; sourceTree = "<group>"; };
+		A1C0DE0000000000000000C1 /* StickProtocolCore.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = StickProtocolCore.swift; sourceTree = "<group>"; };
+		A1C0DE0000000000000000C5 /* StickProtocolCoreTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = StickProtocolCoreTests.swift; sourceTree = "<group>"; };
 		071017AE260741D900CD0E47 /* StickProtocol.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = StickProtocol.swift; sourceTree = "<group>"; };
 		071017B1260741D900CD0E47 /* EncryptionManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = EncryptionManager.swift; sourceTree = "<group>"; };
 		071017B3260741D900CD0E47 /* SessionBuilder.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SessionBuilder.h; sourceTree = "<group>"; };
@@ -521,6 +527,7 @@
 			isa = PBXGroup;
 			children = (
 				071017AE260741D900CD0E47 /* StickProtocol.swift */,
+				A1C0DE0000000000000000C1 /* StickProtocolCore.swift */,
 				071018852607452D00CD0E47 /* StickProtocol.h */,
 			);
 			path = Main;
@@ -578,6 +585,7 @@
 			isa = PBXGroup;
 			children = (
 				D518144B932385C253129161 /* StickProtocolDatabaseTests.swift */,
+				A1C0DE0000000000000000C5 /* StickProtocolCoreTests.swift */,
 			);
 			name = StickProtocolDatabaseTests;
 			path = StickProtocolDatabaseTests;
@@ -931,6 +939,7 @@
 				07101823260741D900CD0E47 /* PreKey.m in Sources */,
 				0710181A260741D900CD0E47 /* SenderKeyName.m in Sources */,
 				07101830260741D900CD0E47 /* StickProtocol.swift in Sources */,
+				A1C0DE0000000000000000C2 /* StickProtocolCore.swift in Sources */,
 				07101802260741D900CD0E47 /* SignalCiphertext.m in Sources */,
 				07101836260741D900CD0E47 /* EncryptionManager.swift in Sources */,
 				07101821260741D900CD0E47 /* PreKeyBundle.m in Sources */,
@@ -992,6 +1001,7 @@
 				0710182A260741D900CD0E47 /* SignalStorage.m in Sources */,
 				0710183C260741D900CD0E47 /* GroupCipher.m in Sources */,
 				07101831260741D900CD0E47 /* StickProtocol.swift in Sources */,
+				A1C0DE0000000000000000C3 /* StickProtocolCore.swift in Sources */,
 				07101822260741D900CD0E47 /* PreKeyBundle.m in Sources */,
 				07101851260741D900CD0E47 /* Randomness.m in Sources */,
 				071017F0260741D900CD0E47 /* SignedPreKey.m in Sources */,
@@ -1015,6 +1025,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				883340DDA4C0EB2ADD2461E5 /* StickProtocolDatabaseTests.swift in Sources */,
+				A1C0DE0000000000000000C4 /* StickProtocolCore.swift in Sources */,
+				A1C0DE0000000000000000C6 /* StickProtocolCoreTests.swift in Sources */,
 				37A215182EA5DA47F0BCBCE2 /* StickProtocolDatabase.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -1179,7 +1191,7 @@
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
 				"EXCLUDED_SOURCE_FILE_NAMES[arch=*]" = "StickProtocol/Internal/*";
-				INFOPLIST_FILE = StickProtocol/Info.plist;
+				GENERATE_INFOPLIST_FILE = YES;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1218,7 +1230,7 @@
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
 				"EXCLUDED_SOURCE_FILE_NAMES[arch=*]" = "StickProtocol/Internal/*";
-				INFOPLIST_FILE = StickProtocol/Info.plist;
+				GENERATE_INFOPLIST_FILE = YES;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1247,7 +1259,7 @@
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 88J4C462WP;
-				INFOPLIST_FILE = StickProtocolTests/Info.plist;
+				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1268,7 +1280,7 @@
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 88J4C462WP;
-				INFOPLIST_FILE = StickProtocolTests/Info.plist;
+				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

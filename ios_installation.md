@@ -107,5 +107,34 @@ let stickProtocol = StickProtocol(service: Bundle.main.bundleIdentifier!,
 
 From Objective-C the same call is `[StickProtocolDatabase openWithAppGroup:keychainService:error:]`.
 
+## Calling the library
+
+Methods that take server or peer input report failure instead of terminating the app:
+
+- `pbDecrypt` throws `SPError` for a ciphertext that is not in the stored shape or does not decrypt. Call it with
+  `try`.
+- `reInitialize` returns `false` when the bundle is malformed or a key does not decrypt with the password; treat
+  that as a failed login. `initPairwiseSession`, `reinitMyStickySession` and `swapIdentityKey` return `Bool`, and
+  `decryptPreKeys` the number of prekeys stored. All are `@discardableResult`.
+- `reEncryptKeys(bundle:currentPassword:newPassword:progressEvent:)` re-encrypts the key bundle the server returns
+  for the current password. Use it for a password change, so keys created on the user's other devices are covered.
+
+The password is kept in a synchronisable Keychain item readable while the device is unlocked (`whenUnlocked`). Read
+it only from foreground flows.
+
+## Consuming the library as a pod
+
+`ios/StickProtocol/StickProtocolLib.podspec` builds the library from this repository at tag `ios-<version>`. The
+podspec is not at the repository root, which a `:git` reference would need, so point at the file itself:
+
+```
+pod 'StickProtocolLib', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.0/ios/StickProtocol/StickProtocolLib.podspec'
+pod 'YapDatabase/SQLCipher', :git => 'https://github.com/signalapp/YapDatabase.git', branch: 'signal-release', :modular_headers => true
+```
+
+The module is named `StickProtocol`, as the prebuilt framework was, so `import StickProtocol` is unchanged. The
+podspec depends on `YapDatabase/SQLCipher`; the line above makes that resolve to the signal-release fork. The
+pre-install hook from step 3 still applies.
+
 Now your app should compile and run successfully, and you should be able to follow
 the <a href="https://www.sticknet.org/stick-protocol/usage-documentation">usage documentation</a>.,
