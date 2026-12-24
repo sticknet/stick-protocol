@@ -5,10 +5,18 @@
 //  Opens the Stick protocol key database encrypted at rest.
 //
 //  The database holds the user's keys, sessions and sender keys. Before 1.3.0 integrators opened it with a plain
-//  `YapDatabase(path:)`; this type keeps a random 256-bit key in the Keychain, encrypts an existing database in
-//  place on first open, opens YapDatabase with the key, and excludes the database files from backups.
+//  `YapDatabase(path:)`; this type keeps a random key spec in the Keychain, encrypts an existing database in place
+//  on first open, opens YapDatabase with the key spec, and excludes the database files from backups.
+//
+//  The first 32 bytes of the file, the SQLite header, stay in plaintext (`cipher_plaintext_header_size`). iOS
+//  terminates a suspended app that holds a lock on a file in a shared container unless it recognises the file as
+//  a SQLite database, which it does by that header; a SQLCipher file with an encrypted header is not recognised and
+//  the app is killed with 0xdead10cc whenever it is suspended. See YapDatabaseCryptoUtils.h in the Signal fork.
+//  With a plaintext header SQLCipher cannot keep its salt in the file, so the key spec stored in the Keychain is
+//  the 32-byte key followed by the 16-byte salt.
 //
 
+import Darwin
 import Foundation
 import Security
 import SQLCipher
@@ -20,28 +28,35 @@ public enum StickProtocolDatabaseError: Error, Equatable {
     /// migration). Nothing can read the file any more; the integrator deletes it and the user logs in again, which
     /// restores the keys from the server backup. `openOrReset` does exactly that.
     case keyMissingForEncryptedDatabase
-    /// The Keychain refused to read or write the key. Configuration problem (access group, entitlements).
+    /// The Keychain refused to read or write the key, or holds a key of the wrong shape. Configuration problem.
     case keychain(String)
     /// The in-place encryption of a plaintext database failed. The plaintext file is left untouched, so the next
     /// launch retries.
     case migrationFailed(String)
-    /// SQLCipher refused to open the file with the stored key.
+    /// SQLCipher refused to open the file with the stored key, or YapDatabase refused the file. The file is left
+    /// as it is; this is never turned into a reset, because YapDatabase also fails when a second instance for the
+    /// same file exists in this process.
     case openFailed
+    /// The file could not be read or classified (locked by another process, I/O error, corrupt). Not a reset
+    /// condition; retry later.
+    case unreadable(String)
+    /// A database file could not be deleted.
+    case deleteFailed(String)
     /// No container exists for the given app group.
     case noContainer(String)
 }
 
-/// Where the database key lives. Production uses the Keychain; tests inject a store.
+/// Where the database key spec lives. Production uses the Keychain; tests inject a store.
 public protocol StickProtocolDatabaseKeyStore {
-    func loadKeyHex() throws -> String?
-    func saveKeyHex(_ hex: String) throws
+    func loadKeySpecHex() throws -> String?
+    func saveKeySpecHex(_ hex: String) throws
 }
 
-/// The key as a Keychain item: `afterFirstUnlockThisDeviceOnly` so a background launch can open the database but a
-/// backup or a device migration cannot carry the key along, not synchronisable, and in the app-group access group
-/// so an extension of the same app can open the database too.
+/// The key spec as a Keychain item: `afterFirstUnlockThisDeviceOnly` so a background launch can open the database
+/// but a backup or a device migration cannot carry the key along, not synchronisable, and in the app-group access
+/// group so an extension of the same app can open the database too.
 public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
-    static let itemKey = "stick-protocol-database-key"
+    static let itemKey = "stick-protocol-database-key-spec"
     private let keychain: SimpleKeychain
 
     public init(service: String, accessGroup: String?) {
@@ -49,7 +64,7 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
                                   accessibility: .afterFirstUnlockThisDeviceOnly, synchronizable: false)
     }
 
-    public func loadKeyHex() throws -> String? {
+    public func loadKeySpecHex() throws -> String? {
         do {
             guard try keychain.hasItem(forKey: KeychainDatabaseKeyStore.itemKey) else { return nil }
             return try keychain.string(forKey: KeychainDatabaseKeyStore.itemKey)
@@ -58,7 +73,7 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
         }
     }
 
-    public func saveKeyHex(_ hex: String) throws {
+    public func saveKeySpecHex(_ hex: String) throws {
         do {
             try keychain.set(hex, forKey: KeychainDatabaseKeyStore.itemKey)
         } catch {
@@ -69,8 +84,13 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
 
 @objc public final class StickProtocolDatabase: NSObject {
     public static let fileName = "database.sqlite"
+    /// 32-byte key followed by the 16-byte salt, as SQLCipher's raw key spec wants them.
+    static let keySpecLength = 48
+    static let plaintextHeaderLength = 32
     static let sqliteHeader = Data("SQLite format 3\0".utf8)
     static let sidecarSuffixes = ["", "-wal", "-shm"]
+
+    enum FileKind { case plaintext, encrypted }
 
     /// `<app group container>/database.sqlite`, the path integrators have always used.
     @objc public static func databaseURL(appGroup: String) -> URL? {
@@ -81,56 +101,80 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
     }
 
     /// Opens (creating or migrating as needed) the database of the app group, keyed from the Keychain.
-    @objc public static func open(appGroup: String, keychainService: String) throws -> YapDatabase {
+    ///
+    /// `multiProcess` must be true in every process when an app extension opens the same database, so that
+    /// YapDatabase invalidates its caches when the other process writes; Sticknet's extensions do not open it.
+    @objc public static func open(appGroup: String, keychainService: String, multiProcess: Bool = false) throws -> YapDatabase {
         guard let url = databaseURL(appGroup: appGroup) else {
             throw StickProtocolDatabaseError.noContainer(appGroup)
         }
-        return try open(at: url, keyStore: KeychainDatabaseKeyStore(service: keychainService, accessGroup: appGroup))
+        let store = KeychainDatabaseKeyStore(service: keychainService, accessGroup: appGroup)
+        return try open(at: url, keyStore: store, multiProcess: multiProcess)
     }
 
     /// Like `open`, but when the file is encrypted and its key is gone, deletes the file and starts a fresh one.
     /// Returns whether that happened, so the integrator can send the user to login (the keys come back from the
     /// server backup). Every other failure is thrown unchanged: a failed migration leaves the plaintext file intact
-    /// for a retry, and a configuration error should not destroy data.
-    public static func openOrReset(appGroup: String, keychainService: String) throws -> (database: YapDatabase, didReset: Bool) {
-        do {
-            return (try open(appGroup: appGroup, keychainService: keychainService), false)
-        } catch StickProtocolDatabaseError.keyMissingForEncryptedDatabase {
-            _ = deleteDatabase(appGroup: appGroup)
-            return (try open(appGroup: appGroup, keychainService: keychainService), true)
+    /// for a retry, an unreadable or wrongly keyed file is left in place, and a configuration error should not
+    /// destroy data.
+    public static func openOrReset(appGroup: String, keychainService: String, multiProcess: Bool = false) throws -> (database: YapDatabase, didReset: Bool) {
+        guard let url = databaseURL(appGroup: appGroup) else {
+            throw StickProtocolDatabaseError.noContainer(appGroup)
+        }
+        let store = KeychainDatabaseKeyStore(service: keychainService, accessGroup: appGroup)
+        return try withLock(for: url) {
+            do {
+                return (try openLocked(at: url, keyStore: store, multiProcess: multiProcess), false)
+            } catch StickProtocolDatabaseError.keyMissingForEncryptedDatabase {
+                _ = try deleteDatabaseLocked(at: url)
+                return (try openLocked(at: url, keyStore: store, multiProcess: multiProcess), true)
+            }
         }
     }
 
-    /// Removes the database and its WAL and SHM files. Returns false when nothing was there.
-    @objc @discardableResult public static func deleteDatabase(appGroup: String) -> Bool {
+    /// Removes the database, its WAL and SHM files and any staged migration copy. Returns false when nothing was
+    /// there. Throws when a file exists but cannot be removed.
+    @discardableResult public static func deleteDatabase(appGroup: String) throws -> Bool {
         guard let url = databaseURL(appGroup: appGroup) else { return false }
-        return deleteDatabase(at: url)
+        return try deleteDatabase(at: url)
     }
 
     // MARK: - Testable core
 
-    public static func open(at url: URL, keyStore: StickProtocolDatabaseKeyStore) throws -> YapDatabase {
+    public static func open(at url: URL, keyStore: StickProtocolDatabaseKeyStore, multiProcess: Bool = false) throws -> YapDatabase {
+        return try withLock(for: url) { try openLocked(at: url, keyStore: keyStore, multiProcess: multiProcess) }
+    }
+
+    @discardableResult static func deleteDatabase(at url: URL) throws -> Bool {
+        return try withLock(for: url) { try deleteDatabaseLocked(at: url) }
+    }
+
+    private static func openLocked(at url: URL, keyStore: StickProtocolDatabaseKeyStore, multiProcess: Bool) throws -> YapDatabase {
         try recoverStrandedMigration(at: url)
-        let exists = FileManager.default.fileExists(atPath: url.path)
-        let plaintext = exists && isPlaintextSQLite(at: url)
-        let keyHex: String
-        if let stored = try keyStore.loadKeyHex() {
-            guard isValidKeyHex(stored) else {
-                throw StickProtocolDatabaseError.keychain("stored database key is malformed")
+        let kind: FileKind? = FileManager.default.fileExists(atPath: url.path) ? try classify(at: url) : nil
+        let keySpecHex: String
+        if let stored = try keyStore.loadKeySpecHex() {
+            guard isValidKeySpecHex(stored) else {
+                throw StickProtocolDatabaseError.keychain("stored database key spec is malformed")
             }
-            keyHex = stored
+            keySpecHex = stored
         } else {
-            if exists && !plaintext {
+            if kind == .encrypted {
                 throw StickProtocolDatabaseError.keyMissingForEncryptedDatabase
             }
-            keyHex = generateKeyHex()
-            try keyStore.saveKeyHex(keyHex)
+            keySpecHex = generateKeySpecHex()
+            try keyStore.saveKeySpecHex(keySpecHex)
         }
-        if plaintext {
-            try encryptInPlace(at: url, keyHex: keyHex)
+        if kind == .plaintext {
+            try encryptInPlace(at: url, keySpecHex: keySpecHex)
         }
         let options = YapDatabaseOptions()
-        options.cipherKeyBlock = { rawKeySpec(keyHex) }
+        options.cipherKeySpecBlock = { data(fromHex: keySpecHex) }
+        options.cipherUnencryptedHeaderLength = UInt(plaintextHeaderLength)
+        // The default, rename-and-recreate, would answer a wrong key with an empty database and the user's keys
+        // moved aside under another name.
+        options.corruptAction = .fail
+        options.enableMultiProcessSupport = multiProcess
         guard let database = YapDatabase(path: url.path, options: options) else {
             throw StickProtocolDatabaseError.openFailed
         }
@@ -138,20 +182,67 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
         return database
     }
 
-    @discardableResult static func deleteDatabase(at url: URL) -> Bool {
+    private static func deleteDatabaseLocked(at url: URL) throws -> Bool {
         var removed = false
-        for suffix in sidecarSuffixes {
-            let path = url.path + suffix
-            if FileManager.default.fileExists(atPath: path) {
-                try? FileManager.default.removeItem(atPath: path)
-                removed = true
+        for path in allFiles(for: url) where FileManager.default.fileExists(atPath: path) {
+            do {
+                try FileManager.default.removeItem(atPath: path)
+            } catch {
+                throw StickProtocolDatabaseError.deleteFailed("\(path.suffix(40)): \(error)")
             }
+            removed = true
         }
         return removed
     }
 
-    static func isValidKeyHex(_ hex: String) -> Bool {
-        return hex.count == 64 && hex.allSatisfy { $0.isHexDigit }
+    /// The database, its sidecars, and the staged migration copy with its sidecars.
+    static func allFiles(for url: URL) -> [String] {
+        let temp = migrationTempURL(for: url)
+        return sidecarSuffixes.map { url.path + $0 } + sidecarSuffixes.map { temp.path + $0 }
+    }
+
+    /// Serialises open, migration, recovery and deletion across processes with a lock file next to the database,
+    /// so an app and its extension cannot both see a missing key and save different ones, or one delete the
+    /// other's staged copy. The lock is held only for the duration of the call.
+    static func withLock<T>(for url: URL, _ body: () throws -> T) throws -> T {
+        let lockPath = url.path + ".lock"
+        let fd = Darwin.open(lockPath, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { throw StickProtocolDatabaseError.unreadable("lock: \(String(cString: strerror(errno)))") }
+        defer { Darwin.close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { throw StickProtocolDatabaseError.unreadable("lock: \(String(cString: strerror(errno)))") }
+        defer { flock(fd, LOCK_UN) }
+        return try body()
+    }
+
+    // MARK: - Classification
+
+    /// Decides whether an existing file is plain SQLite or SQLCipher by opening it without a key and reading the
+    /// schema. A header check cannot do this once encrypted files keep a plaintext header.
+    ///
+    /// SQLite answers an encrypted file with "not a database" when the header is encrypted, and with "unsupported
+    /// file format" or a corruption error when the header is plaintext and the first page is not: encrypted pages
+    /// and a corrupt file are indistinguishable by inspection, so both count as `encrypted`. With a stored key,
+    /// YapDatabase then either opens the file or refuses it (`corruptAction = .fail`), never replaces it. Without
+    /// a key, a file in either state cannot be read by anyone. Everything else (a lock held by another process, an
+    /// I/O error, a file that cannot be opened) is `unreadable`, which never leads to a reset.
+    static func classify(at url: URL) throws -> FileKind {
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db = handle else {
+            let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown"
+            if let db = handle { sqlite3_close(db) }
+            throw StickProtocolDatabaseError.unreadable("open: \(message)")
+        }
+        defer { sqlite3_close(db) }
+        var errorMessage: UnsafeMutablePointer<CChar>?
+        let status = sqlite3_exec(db, "SELECT count(*) FROM sqlite_master;", nil, nil, &errorMessage)
+        let message = errorMessage.map { String(cString: $0) } ?? ""
+        sqlite3_free(errorMessage)
+        switch status {
+        case SQLITE_OK: return .plaintext
+        case SQLITE_NOTADB, SQLITE_CORRUPT: return .encrypted
+        case SQLITE_ERROR where message.contains("unsupported file format"): return .encrypted
+        default: throw StickProtocolDatabaseError.unreadable("probe: \(message)")
+        }
     }
 
     static func migrationTempURL(for url: URL) -> URL {
@@ -165,7 +256,7 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
     static func recoverStrandedMigration(at url: URL) throws {
         let temp = migrationTempURL(for: url)
         guard FileManager.default.fileExists(atPath: temp.path) else { return }
-        if !FileManager.default.fileExists(atPath: url.path) && !isPlaintextSQLite(at: temp) {
+        if !FileManager.default.fileExists(atPath: url.path), (try? classify(at: temp)) == .encrypted {
             do {
                 try FileManager.default.moveItem(at: temp, to: url)
                 return
@@ -173,35 +264,51 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
                 throw StickProtocolDatabaseError.migrationFailed("recover: \(error)")
             }
         }
-        deleteDatabase(at: temp)
+        for path in sidecarSuffixes.map({ temp.path + $0 }) where FileManager.default.fileExists(atPath: path) {
+            try? FileManager.default.removeItem(atPath: path)
+        }
     }
 
-    /// A plain SQLite file starts with the magic header; a SQLCipher file starts with random salt.
-    static func isPlaintextSQLite(at url: URL) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
-        defer { handle.closeFile() }
-        let head = handle.readData(ofLength: sqliteHeader.count)
-        return head == sqliteHeader
+    // MARK: - Key spec
+
+    static func isValidKeySpecHex(_ hex: String) -> Bool {
+        return hex.count == keySpecLength * 2 && hex.allSatisfy { $0.isHexDigit }
     }
 
-    static func generateKeyHex() -> String {
-        var bytes = [UInt8](repeating: 0, count: 32)
+    static func generateKeySpecHex() -> String {
+        var bytes = [UInt8](repeating: 0, count: keySpecLength)
         let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         precondition(status == errSecSuccess, "SecRandomCopyBytes failed: \(status)")
         return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// SQLCipher takes a key given as `x'<64 hex>'` as the raw 256-bit key, skipping PBKDF2. That makes opening
-    /// fast and removes any dependence on the `kdf_iter` setting between the migration and later opens.
-    static func rawKeySpec(_ keyHex: String) -> Data {
-        return Data("x'\(keyHex)'".utf8)
+    static func data(fromHex hex: String) -> Data {
+        var data = Data(capacity: hex.count / 2)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            data.append(UInt8(hex[index..<next], radix: 16)!)
+            index = next
+        }
+        return data
     }
 
-    /// Encrypts a plaintext database in place with `sqlcipher_export`: attach an empty encrypted database, copy
-    /// everything into it, then swap the files. A failure before the swap leaves the original untouched.
-    static func encryptInPlace(at url: URL, keyHex: String) throws {
+    /// SQLCipher takes `x'<64 hex key><32 hex salt>'` as the raw key spec: no PBKDF2 at open, and the salt that
+    /// the plaintext header can no longer hold.
+    static func rawKeySpec(_ keySpecHex: String) -> Data {
+        return Data("x'\(keySpecHex)'".utf8)
+    }
+
+    // MARK: - Migration
+
+    /// Encrypts a plaintext database in place with `sqlcipher_export`: checkpoint the source so its main file is
+    /// complete, attach an empty encrypted database, copy everything into it, then swap the files. A failure
+    /// before the swap leaves the original untouched.
+    static func encryptInPlace(at url: URL, keySpecHex: String) throws {
         let temp = migrationTempURL(for: url)
-        deleteDatabase(at: temp)
+        for path in sidecarSuffixes.map({ temp.path + $0 }) where FileManager.default.fileExists(atPath: path) {
+            try? FileManager.default.removeItem(atPath: path)
+        }
         var handle: OpaquePointer?
         // CREATE is needed for the ATTACH below: an attached database is created with the main connection's flags.
         guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK,
@@ -211,30 +318,50 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
             throw StickProtocolDatabaseError.migrationFailed("open: \(message)")
         }
         do {
-            // Path and key are bound, never spliced into SQL, and never appear in an error message.
-            try attach(db, path: temp.path, keySpec: rawKeySpec(keyHex))
+            // Everything committed must be in the main file before its sidecars can go. A checkpoint that cannot
+            // complete means another connection is active; stop and retry later.
+            try checkpoint(db)
+            // Path and key spec are bound, never spliced into SQL, and never appear in an error message.
+            try attach(db, path: temp.path, keySpec: rawKeySpec(keySpecHex))
+            try exec(db, "PRAGMA encrypted.cipher_plaintext_header_size = \(plaintextHeaderLength);", step: "header")
             try exec(db, "SELECT sqlcipher_export('encrypted');", step: "export")
             try exec(db, "DETACH DATABASE encrypted;", step: "detach")
         } catch {
             sqlite3_close(db)
-            deleteDatabase(at: temp)
+            for path in sidecarSuffixes.map({ temp.path + $0 }) where FileManager.default.fileExists(atPath: path) {
+                try? FileManager.default.removeItem(atPath: path)
+            }
             throw error
         }
         sqlite3_close(db)
-        guard FileManager.default.fileExists(atPath: temp.path), !isPlaintextSQLite(at: temp) else {
-            deleteDatabase(at: temp)
+        guard FileManager.default.fileExists(atPath: temp.path), (try? classify(at: temp)) == .encrypted else {
+            try? FileManager.default.removeItem(at: temp)
             throw StickProtocolDatabaseError.migrationFailed("export produced no encrypted file")
         }
-        // The connection is closed, so the plaintext file has no live WAL; its sidecars can go first. The data file
-        // itself is swapped atomically, so there is no window with neither file in place.
+        // Checkpointed and closed, so the plaintext main file is complete and its sidecars carry nothing.
         for suffix in sidecarSuffixes where !suffix.isEmpty {
             try? FileManager.default.removeItem(atPath: url.path + suffix)
         }
         do {
             _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
         } catch {
-            deleteDatabase(at: temp)
+            try? FileManager.default.removeItem(at: temp)
             throw StickProtocolDatabaseError.migrationFailed("swap: \(error)")
+        }
+    }
+
+    private static func checkpoint(_ db: OpaquePointer) throws {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA wal_checkpoint(TRUNCATE);", -1, &statement, nil) == SQLITE_OK, let stmt = statement else {
+            throw StickProtocolDatabaseError.migrationFailed("checkpoint: \(String(cString: sqlite3_errmsg(db)))")
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            throw StickProtocolDatabaseError.migrationFailed("checkpoint: \(String(cString: sqlite3_errmsg(db)))")
+        }
+        // Column 0 is 1 when the checkpoint could not complete because another connection holds the database.
+        guard sqlite3_column_int(stmt, 0) == 0 else {
+            throw StickProtocolDatabaseError.migrationFailed("checkpoint: database in use")
         }
     }
 
@@ -263,6 +390,8 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
             throw StickProtocolDatabaseError.migrationFailed("\(step): \(message)")
         }
     }
+
+    // MARK: - Backup
 
     /// The database holds key material, so it must not travel in device backups; the files are restored from the
     /// server bundle on a new device anyway. Applied to the WAL and SHM files too, which exist once YapDatabase has

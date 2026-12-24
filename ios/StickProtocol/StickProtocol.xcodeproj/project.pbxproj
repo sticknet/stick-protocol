@@ -152,7 +152,6 @@
 		37A215182EA5DA47F0BCBCE2 /* StickProtocolDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BB7212D20A7593A8621BAD1 /* StickProtocolDatabase.swift */; };
 		49AE123CDEFCEFD16F71379D /* StickProtocolDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BB7212D20A7593A8621BAD1 /* StickProtocolDatabase.swift */; };
 		883340DDA4C0EB2ADD2461E5 /* StickProtocolDatabaseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D518144B932385C253129161 /* StickProtocolDatabaseTests.swift */; };
-		C25934723102D939E7406EC6 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 83D17294300A053E4488BA83 /* Foundation.framework */; };
 		D4942D19AA0EE95AC2114EEB /* libPods-Shared-StickProtocolDatabaseTests.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 691D9E5464550AF4B05136E4 /* libPods-Shared-StickProtocolDatabaseTests.a */; };
 /* End PBXBuildFile section */
 
@@ -288,7 +287,6 @@
 		6B812BCD5A20529569FD2560 /* Pods-Shared-StickProtocol-StickProtocolTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Shared-StickProtocol-StickProtocolTests.debug.xcconfig"; path = "Target Support Files/Pods-Shared-StickProtocol-StickProtocolTests/Pods-Shared-StickProtocol-StickProtocolTests.debug.xcconfig"; sourceTree = "<group>"; };
 		73209F0C597EF14DFD45757C /* Pods-Shared-StickProtocol-StickProtocolTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Shared-StickProtocol-StickProtocolTests.release.xcconfig"; path = "Target Support Files/Pods-Shared-StickProtocol-StickProtocolTests/Pods-Shared-StickProtocol-StickProtocolTests.release.xcconfig"; sourceTree = "<group>"; };
 		755C6804FF4F34DE0F8B0BC3 /* StickProtocolDatabaseTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = StickProtocolDatabaseTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		83D17294300A053E4488BA83 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		C63711E228F9DF7EDA59DCE3 /* Pods-Shared-StickProtocol.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Shared-StickProtocol.debug.xcconfig"; path = "Target Support Files/Pods-Shared-StickProtocol/Pods-Shared-StickProtocol.debug.xcconfig"; sourceTree = "<group>"; };
 		D518144B932385C253129161 /* StickProtocolDatabaseTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StickProtocolDatabaseTests.swift; sourceTree = "<group>"; };
 		DFAFDBBD5B90198A408D68DA /* Pods-Shared-StickProtocolDatabaseTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Shared-StickProtocolDatabaseTests.debug.xcconfig"; path = "Target Support Files/Pods-Shared-StickProtocolDatabaseTests/Pods-Shared-StickProtocolDatabaseTests.debug.xcconfig"; sourceTree = "<group>"; };
@@ -317,7 +315,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				C25934723102D939E7406EC6 /* Foundation.framework in Frameworks */,
 				D4942D19AA0EE95AC2114EEB /* libPods-Shared-StickProtocolDatabaseTests.a in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -573,7 +570,6 @@
 		B0F8BD6CF64CA0F880BCA9C4 /* iOS */ = {
 			isa = PBXGroup;
 			children = (
-				83D17294300A053E4488BA83 /* Foundation.framework */,
 			);
 			name = iOS;
 			sourceTree = "<group>";
@@ -1089,7 +1085,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 12;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -1152,7 +1148,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 12;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -1185,7 +1181,7 @@
 				"EXCLUDED_SOURCE_FILE_NAMES[arch=*]" = "StickProtocol/Internal/*";
 				INFOPLIST_FILE = StickProtocol/Info.plist;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
-				IPHONEOS_DEPLOYMENT_TARGET = 12.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1224,7 +1220,7 @@
 				"EXCLUDED_SOURCE_FILE_NAMES[arch=*]" = "StickProtocol/Internal/*";
 				INFOPLIST_FILE = StickProtocol/Info.plist;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
-				IPHONEOS_DEPLOYMENT_TARGET = 12.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1252,6 +1248,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 88J4C462WP;
 				INFOPLIST_FILE = StickProtocolTests/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1272,6 +1269,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 88J4C462WP;
 				INFOPLIST_FILE = StickProtocolTests/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

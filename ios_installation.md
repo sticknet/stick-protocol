@@ -43,6 +43,9 @@ pod 'Mantle', :modular_headers => true
    SQLite by a version before 1.3.0 is encrypted in place on the first open, and the database files are excluded from
    backups. Your app needs the `group.<bundle id>` app group, and the same app group as a Keychain access group.
 
+   The library and its dependencies build for iOS 15 and later. If an app extension of yours also opens the
+   database, pass `multiProcess: true` in every process so YapDatabase invalidates its caches across processes.
+
    `StickProtocolDatabase.openOrReset` returns `didReset: true` when the file was encrypted but its key was gone
    (a device migration or a keychain reset): the old file has been deleted and your app must send the user to login,
    which restores their keys from the server backup. Never open the database with a plain `YapDatabase(path:)` again:

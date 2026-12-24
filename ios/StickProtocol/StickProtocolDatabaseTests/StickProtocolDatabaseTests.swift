@@ -3,10 +3,10 @@ import XCTest
 import YapDatabase
 
 final class InMemoryKeyStore: StickProtocolDatabaseKeyStore {
-    var keyHex: String?
+    var keySpecHex: String?
     var saveCount = 0
-    func loadKeyHex() throws -> String? { keyHex }
-    func saveKeyHex(_ hex: String) throws { keyHex = hex; saveCount += 1 }
+    func loadKeySpecHex() throws -> String? { keySpecHex }
+    func saveKeySpecHex(_ hex: String) throws { keySpecHex = hex; saveCount += 1 }
 }
 
 final class StickProtocolDatabaseTests: XCTestCase {
@@ -20,6 +20,34 @@ final class StickProtocolDatabaseTests: XCTestCase {
 
     override func tearDownWithError() throws {
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
+    // MARK: - Helpers
+
+    /// YapDatabase allows one instance per file and deregisters the path in dealloc, which can lag the end of the
+    /// scope. Runs `body`, then waits until its instance is gone before the caller opens the file again.
+    private func withDatabase(_ body: () throws -> YapDatabase) rethrows {
+        weak var instance: YapDatabase?
+        try autoreleasepool { instance = try body() }
+        let deadline = Date().addingTimeInterval(5)
+        while instance != nil && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertNil(instance, "the YapDatabase instance should have been released")
+    }
+
+    /// Opens the file with raw SQLCipher the way the library does (key spec, plaintext header) and reads the
+    /// schema: true when `keySpecHex` (or no key) unlocks it.
+    private func rawOpenSucceeds(keySpecHex: String?) -> Bool {
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db = handle else { return false }
+        defer { sqlite3_close(db) }
+        if let keySpecHex = keySpecHex {
+            let spec = StickProtocolDatabase.rawKeySpec(keySpecHex)
+            guard spec.withUnsafeBytes({ sqlite3_key(db, $0.baseAddress, Int32(spec.count)) }) == SQLITE_OK else { return false }
+            guard sqlite3_exec(db, "PRAGMA cipher_plaintext_header_size = 32;", nil, nil, nil) == SQLITE_OK else { return false }
+        }
+        return sqlite3_exec(db, "SELECT count(*) FROM sqlite_master;", nil, nil, nil) == SQLITE_OK
     }
 
     /// What every install before 1.3.0 has on disk: a plain SQLite file written by YapDatabase without options,
@@ -36,31 +64,6 @@ final class StickProtocolDatabaseTests: XCTestCase {
         }
     }
 
-    /// YapDatabase allows one instance per file and deregisters the path in dealloc, which can lag the end of the
-    /// scope. Runs `body`, then waits until its instance is gone before the caller opens the file again.
-    private func withDatabase(_ body: () throws -> YapDatabase) rethrows {
-        weak var instance: YapDatabase?
-        try autoreleasepool { instance = try body() }
-        let deadline = Date().addingTimeInterval(5)
-        while instance != nil && Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
-        }
-        XCTAssertNil(instance, "the YapDatabase instance should have been released")
-    }
-
-    /// Opens the file with raw SQLCipher and reads the schema: true when `keyHex` (or no key) unlocks it.
-    private func rawOpenSucceeds(keyHex: String?) -> Bool {
-        var handle: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db = handle else { return false }
-        defer { sqlite3_close(db) }
-        if let keyHex = keyHex {
-            let spec = StickProtocolDatabase.rawKeySpec(keyHex)
-            let status = spec.withUnsafeBytes { sqlite3_key(db, $0.baseAddress, Int32(spec.count)) }
-            guard status == SQLITE_OK else { return false }
-        }
-        return sqlite3_exec(db, "SELECT count(*) FROM sqlite_master;", nil, nil, nil) == SQLITE_OK
-    }
-
     private func read(_ database: YapDatabase, key: String) -> String? {
         var value: String?
         database.newConnection().read { transaction in
@@ -69,9 +72,21 @@ final class StickProtocolDatabaseTests: XCTestCase {
         return value
     }
 
+    private func header(of file: URL) -> Data {
+        let handle = try! FileHandle(forReadingFrom: file)
+        defer { handle.closeFile() }
+        return handle.readData(ofLength: 16)
+    }
+
+    private func directoryListing() -> Set<String> {
+        return Set((try? FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)) ?? [])
+    }
+
+    // MARK: - Migration
+
     func testLegacyPlaintextFileIsEncryptedInPlaceAndDataSurvives() throws {
         writeLegacyPlaintextDatabase(objects: ["ik1": "private-key-1", "ik2": "private-key-2"])
-        XCTAssertTrue(StickProtocolDatabase.isPlaintextSQLite(at: url), "fixture must start out as plain SQLite")
+        XCTAssertEqual(try StickProtocolDatabase.classify(at: url), .plaintext, "fixture must start out as plain SQLite")
 
         let store = InMemoryKeyStore()
         try withDatabase {
@@ -80,16 +95,18 @@ final class StickProtocolDatabaseTests: XCTestCase {
             XCTAssertEqual(read(database, key: "ik2"), "private-key-2")
             return database
         }
-        XCTAssertFalse(StickProtocolDatabase.isPlaintextSQLite(at: url), "file header must no longer be SQLite's")
+        XCTAssertEqual(try StickProtocolDatabase.classify(at: url), .encrypted)
+        // The SQLite header stays in plaintext so iOS recognises the file as a database; the pages are encrypted.
+        XCTAssertEqual(header(of: url), StickProtocolDatabase.sqliteHeader)
         XCTAssertEqual(store.saveCount, 1)
-        XCTAssertEqual(store.keyHex?.count, 64)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path + ".encrypting"))
+        XCTAssertEqual(store.keySpecHex?.count, 96)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: StickProtocolDatabase.migrationTempURL(for: url).path))
         XCTAssertTrue(StickProtocolDatabase.isExcludedFromBackup(at: url))
         for suffix in ["-wal", "-shm"] where FileManager.default.fileExists(atPath: url.path + suffix) {
             XCTAssertTrue(StickProtocolDatabase.isExcludedFromBackup(at: URL(fileURLWithPath: url.path + suffix)), suffix)
         }
-        XCTAssertTrue(rawOpenSucceeds(keyHex: store.keyHex), "the stored key must unlock the file")
-        XCTAssertFalse(rawOpenSucceeds(keyHex: nil), "the file must not open without a key")
+        XCTAssertTrue(rawOpenSucceeds(keySpecHex: store.keySpecHex), "the stored key spec must unlock the file")
+        XCTAssertFalse(rawOpenSucceeds(keySpecHex: nil), "the file must not open without a key")
     }
 
     func testReopenWithSameKeyAndNewWritesPersist() throws {
@@ -106,30 +123,7 @@ final class StickProtocolDatabaseTests: XCTestCase {
             XCTAssertEqual(read(reopened, key: "ik3"), "after")
             return reopened
         }
-        XCTAssertEqual(store.saveCount, 1, "the key is generated once")
-    }
-
-    func testWrongKeyCannotOpen() throws {
-        writeLegacyPlaintextDatabase(objects: ["ik1": "private-key-1"])
-        let store = InMemoryKeyStore()
-        try withDatabase { try StickProtocolDatabase.open(at: url, keyStore: store) }
-        XCTAssertTrue(rawOpenSucceeds(keyHex: store.keyHex))
-        XCTAssertFalse(rawOpenSucceeds(keyHex: String(repeating: "ab", count: 32)), "a different key must not open the file")
-        XCTAssertFalse(rawOpenSucceeds(keyHex: nil), "the file must not open without a key either")
-        XCTAssertThrowsError(try StickProtocolDatabase.open(at: url, keyStore: InMemoryKeyStore())) { error in
-            XCTAssertEqual(error as? StickProtocolDatabaseError, .keyMissingForEncryptedDatabase)
-        }
-    }
-
-    func testEncryptedFileWithoutKeyIsRefusedNotDestroyed() throws {
-        writeLegacyPlaintextDatabase(objects: ["ik1": "private-key-1"])
-        try withDatabase { try StickProtocolDatabase.open(at: url, keyStore: InMemoryKeyStore()) }
-        let sizeBefore = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int
-
-        XCTAssertThrowsError(try StickProtocolDatabase.open(at: url, keyStore: InMemoryKeyStore())) { error in
-            XCTAssertEqual(error as? StickProtocolDatabaseError, .keyMissingForEncryptedDatabase)
-        }
-        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int, sizeBefore)
+        XCTAssertEqual(store.saveCount, 1, "the key spec is generated once")
     }
 
     func testFreshDatabaseIsCreatedEncrypted() throws {
@@ -140,28 +134,97 @@ final class StickProtocolDatabaseTests: XCTestCase {
             database.newConnection().readWrite { $0.setObject("v", forKey: "k", inCollection: "SPIdentityKey") }
             return database
         }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
-        XCTAssertFalse(StickProtocolDatabase.isPlaintextSQLite(at: url))
-        XCTAssertTrue(rawOpenSucceeds(keyHex: store.keyHex))
-        XCTAssertFalse(rawOpenSucceeds(keyHex: nil))
+        XCTAssertEqual(try StickProtocolDatabase.classify(at: url), .encrypted)
+        XCTAssertEqual(header(of: url), StickProtocolDatabase.sqliteHeader)
+        XCTAssertTrue(rawOpenSucceeds(keySpecHex: store.keySpecHex))
+        XCTAssertFalse(rawOpenSucceeds(keySpecHex: nil))
     }
 
-    func testRawKeySpecFormat() {
-        let hex = String(repeating: "0f", count: 32)
+    // MARK: - Keys
+
+    func testWrongKeyCannotOpenAndMissingKeyIsRefusedNotDestroyed() throws {
+        writeLegacyPlaintextDatabase(objects: ["ik1": "private-key-1"])
+        let store = InMemoryKeyStore()
+        try withDatabase { try StickProtocolDatabase.open(at: url, keyStore: store) }
+        let sizeBefore = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int
+
+        XCTAssertTrue(rawOpenSucceeds(keySpecHex: store.keySpecHex))
+        XCTAssertFalse(rawOpenSucceeds(keySpecHex: String(repeating: "ab", count: 48)), "a different key spec must not open the file")
+        XCTAssertFalse(rawOpenSucceeds(keySpecHex: nil))
+
+        XCTAssertThrowsError(try StickProtocolDatabase.open(at: url, keyStore: InMemoryKeyStore())) { error in
+            XCTAssertEqual(error as? StickProtocolDatabaseError, .keyMissingForEncryptedDatabase)
+        }
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int, sizeBefore)
+    }
+
+    func testWrongStoredKeyFailsWithoutReplacingTheFile() throws {
+        // YapDatabase's default on an unreadable file is to rename it aside and create an empty one; the opener
+        // must refuse instead, leaving the user's keys where they are.
+        writeLegacyPlaintextDatabase(objects: ["ik1": "private-key-1"])
+        let store = InMemoryKeyStore()
+        try withDatabase { try StickProtocolDatabase.open(at: url, keyStore: store) }
+        let goodKey = store.keySpecHex!
+        let before = directoryListing()
+        let sizeBefore = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int
+
+        store.keySpecHex = String(repeating: "cd", count: 48)
+        XCTAssertThrowsError(try StickProtocolDatabase.open(at: url, keyStore: store)) { error in
+            XCTAssertEqual(error as? StickProtocolDatabaseError, .openFailed)
+        }
+        XCTAssertEqual(directoryListing(), before, "no file may be renamed, created or removed")
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int, sizeBefore)
+
+        store.keySpecHex = goodKey
+        try withDatabase {
+            let database = try StickProtocolDatabase.open(at: url, keyStore: store)
+            XCTAssertEqual(read(database, key: "ik1"), "private-key-1")
+            return database
+        }
+    }
+
+    func testMalformedStoredKeyIsRefused() {
+        for bad in ["not-a-key", String(repeating: "0f", count: 32)] {   // the second is the 64-hex pre-release shape
+            let store = InMemoryKeyStore()
+            store.keySpecHex = bad
+            XCTAssertThrowsError(try StickProtocolDatabase.open(at: url, keyStore: store)) { error in
+                if case .keychain = error as? StickProtocolDatabaseError {} else { XCTFail("\(error)") }
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testKeySpecHelpers() {
+        let hex = StickProtocolDatabase.generateKeySpecHex()
+        XCTAssertEqual(hex.count, 96)
+        XCTAssertTrue(StickProtocolDatabase.isValidKeySpecHex(hex))
+        XCTAssertNotEqual(hex, StickProtocolDatabase.generateKeySpecHex())
+        XCTAssertEqual(StickProtocolDatabase.data(fromHex: hex).count, 48)
+        XCTAssertEqual(StickProtocolDatabase.data(fromHex: "00ff10"), Data([0x00, 0xff, 0x10]))
         XCTAssertEqual(String(data: StickProtocolDatabase.rawKeySpec(hex), encoding: .utf8), "x'\(hex)'")
-        XCTAssertEqual(StickProtocolDatabase.generateKeyHex().count, 64)
-        XCTAssertNotEqual(StickProtocolDatabase.generateKeyHex(), StickProtocolDatabase.generateKeyHex())
+    }
+
+    // MARK: - Unreadable files and crash recovery
+
+    func testFileThatCannotBeOpenedIsUnreadableNotReset() throws {
+        // Something sits at the database path that SQLite cannot open at all (here a directory, standing in for a
+        // file locked or damaged at the filesystem level). This must not be read as "encrypted with no key".
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        let store = InMemoryKeyStore()
+        XCTAssertThrowsError(try StickProtocolDatabase.open(at: url, keyStore: store)) { error in
+            if case .unreadable = error as? StickProtocolDatabaseError {} else { XCTFail("\(error)") }
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "nothing is deleted")
+        XCTAssertNil(store.keySpecHex, "no key is created for a file that could not be classified")
     }
 
     func testStrandedEncryptedCopyIsMovedIntoPlace() throws {
-        // Simulate a crash after the export finished but before the swap: an encrypted copy exists, the original
-        // is gone (the defensive case), the key is stored.
         writeLegacyPlaintextDatabase(objects: ["ik1": "private-key-1"])
         let store = InMemoryKeyStore()
         try withDatabase { try StickProtocolDatabase.open(at: url, keyStore: store) }
         let temp = StickProtocolDatabase.migrationTempURL(for: url)
         try FileManager.default.moveItem(at: url, to: temp)
-        StickProtocolDatabase.deleteDatabase(at: url)
+        for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
 
         try withDatabase {
             let database = try StickProtocolDatabase.open(at: url, keyStore: store)
@@ -182,25 +245,27 @@ final class StickProtocolDatabaseTests: XCTestCase {
             return database
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: temp.path))
-        XCTAssertFalse(StickProtocolDatabase.isPlaintextSQLite(at: url))
+        XCTAssertEqual(try StickProtocolDatabase.classify(at: url), .encrypted)
     }
 
-    func testMalformedStoredKeyIsRefused() {
-        let store = InMemoryKeyStore()
-        store.keyHex = "not-a-key"
-        XCTAssertThrowsError(try StickProtocolDatabase.open(at: url, keyStore: store)) { error in
-            if case .keychain = error as? StickProtocolDatabaseError {} else { XCTFail("\(error)") }
-        }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
-    }
+    // MARK: - Deletion
 
-    func testDeleteRemovesSidecars() throws {
+    func testDeleteRemovesSidecarsAndStagedCopy() throws {
         writeLegacyPlaintextDatabase(objects: ["ik1": "v"])
         try withDatabase { try StickProtocolDatabase.open(at: url, keyStore: InMemoryKeyStore()) }
-        XCTAssertTrue(StickProtocolDatabase.deleteDatabase(at: url))
-        for suffix in StickProtocolDatabase.sidecarSuffixes {
-            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path + suffix), suffix)
+        let temp = StickProtocolDatabase.migrationTempURL(for: url)
+        try Data("stale".utf8).write(to: temp)
+
+        XCTAssertTrue(try StickProtocolDatabase.deleteDatabase(at: url))
+        for path in StickProtocolDatabase.allFiles(for: url) {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: path), path)
         }
-        XCTAssertFalse(StickProtocolDatabase.deleteDatabase(at: url))
+        XCTAssertFalse(try StickProtocolDatabase.deleteDatabase(at: url))
+        // After a delete, a fresh open must not resurrect anything from a staged copy.
+        try withDatabase {
+            let database = try StickProtocolDatabase.open(at: url, keyStore: InMemoryKeyStore())
+            XCTAssertNil(read(database, key: "ik1"))
+            return database
+        }
     }
 }

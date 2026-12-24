@@ -1,4 +1,4 @@
-platform :ios, '12.4'
+platform :ios, '15.0'
 
 # Pods shared by the library and the database unit tests. The library additionally links the prebuilt
 # StickySignalProtocolC framework, which has no arm64 simulator slice; the database tests leave it out so they run on
@@ -38,7 +38,8 @@ post_install do |installer|
     target.build_configurations.each do |config|
       # Needed for building for simulator on M1 Macs
       config.build_settings['ONLY_ACTIVE_ARCH'] = 'NO'
-      # Pods still declare iOS 11; current Xcode refuses deployment targets below 15.
+      # Pods still declare iOS 9 to 12; current Xcode refuses deployment targets below 15, and the library builds
+      # for 15 and later.
       if config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'].to_f < 15.0
         config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
       end

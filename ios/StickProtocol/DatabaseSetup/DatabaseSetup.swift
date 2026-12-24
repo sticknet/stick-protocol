@@ -10,7 +10,9 @@
 //
 
 import Foundation
-import StickProtocol
+#if canImport(StickProtocol)
+import StickProtocol   // the library as a built module; not needed when its sources are copied into the app target
+#endif
 import YapDatabase
 
 enum DatabaseSetup {
@@ -20,6 +22,6 @@ enum DatabaseSetup {
     }
 
     static func deleteDatabase(bundleId: String) {
-        StickProtocolDatabase.deleteDatabase(appGroup: "group." + bundleId)
+        _ = try? StickProtocolDatabase.deleteDatabase(appGroup: "group." + bundleId)
     }
 }

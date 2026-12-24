@@ -19,7 +19,7 @@ Pod::Spec.new do |spec|
   spec.author             = { "Omar Basem" => "founder@sticknet.org" }
 
 
-  spec.ios.deployment_target = "12.0"
+  spec.ios.deployment_target = "15.0"
   spec.ios.vendored_frameworks = "StickProtocol.framework"
 
 
