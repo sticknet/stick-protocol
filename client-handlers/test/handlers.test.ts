@@ -1,0 +1,182 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import StickProtocolHandlers, { StickProtocolHandlersError } from '../src/StickProtocolHandlers';
+
+const STICK_ID = '5a71cdda-77d0-40ab-b232-2898880625620';
+const USER = 'c4f6e0e2-5d6b-4f3b-9d0a-0f1e2d3c4b5a';
+const OTHER = '9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
+
+type Call = { method: 'get' | 'post'; url: string; body?: any; config?: any };
+
+/** An axios stand-in that records calls and answers from a script keyed by path. */
+function fakeAxios(answers: { [path: string]: (call: Call) => any }) {
+    const calls: Call[] = [];
+    const respond = (call: Call) => {
+        const path = call.url.replace('https://example.test', '');
+        const answer = answers[path];
+        if (!answer) throw new Error('unexpected request ' + path);
+        const result = answer(call);
+        if (result instanceof Error) throw result;
+        return Promise.resolve({ data: result });
+    };
+    return {
+        calls,
+        get: (url: string, config: any) => { const call: Call = { method: 'get', url, config }; calls.push(call); return respond(call); },
+        post: (url: string, body: any, config: any) => { const call: Call = { method: 'post', url, body, config }; calls.push(call); return respond(call); },
+    };
+}
+
+function fakeProtocol(overrides: Partial<Record<string, any>> = {}) {
+    const log: string[] = [];
+    const protocol: any = {
+        log,
+        initPairwiseSession: async () => { log.push('initPairwiseSession'); return true; },
+        getSenderKey: async () => 'sender-key-cipher',
+        createStickySession: async () => ({ id: 7, key: 'own-key' }),
+        sessionExists: async () => false,
+        reinitMyStickySession: async () => { log.push('reinitMyStickySession'); return true; },
+        initStickySession: async () => { log.push('initStickySession'); },
+        pairwiseSessionExists: async () => false,
+        generatePreKeys: async () => [{ id: 1 }],
+        getChainStep: async () => 2,
+        ratchetChain: async () => { log.push('ratchetChain'); },
+        refreshSignedPreKey: async () => null,
+        refreshIdentityKey: async () => null,
+        initStandardGroupSession: async () => { log.push('initStandardGroupSession'); },
+        ...overrides,
+    };
+    return protocol;
+}
+
+function handlers(axios: any, protocol: any) {
+    return new StickProtocolHandlers(protocol, { axios, userId: USER, userOneTimeId: 'otid', URL: 'https://example.test', token: 'Token t' });
+}
+
+const bundle = (preKeyId?: number) => ({ identityKeyId: 3, identityKey: 'ik', signedPreKey: 'spk', signature: 'sig', signedPreKeyId: 1, localId: 5, userId: OTHER, ...(preKeyId === undefined ? {} : { preKeyId }) });
+
+test('bundle fetches carry the stick id, as a body field and as a query parameter', async () => {
+    const axios = fakeAxios({
+        '/api/fetch-pkbs/': () => ({ bundles: { [OTHER]: bundle(11), [USER]: bundle(12) }, usersId: [OTHER, USER] }),
+        '/api/upload-sks/': () => ({ success: true }),
+        '/api/fetch-pkb/': () => bundle(13),
+        '/api/upload-sk/': () => ({}),
+    });
+    const sph = handlers(axios, fakeProtocol());
+    await sph.uploadSenderKeys(STICK_ID, [OTHER, USER]);
+    assert.equal(axios.calls[0].body.stickId, STICK_ID);
+    const upload = axios.calls[1].body;
+    assert.deepEqual(upload.usersId, [OTHER, USER]);
+    assert.equal(upload.keys[OTHER].forUser, OTHER);
+    assert.equal(upload.keys[OTHER].preKeyId, 11);
+    assert.equal(upload.keys[USER].preKeyId, 12);
+    assert.equal(upload.keys[USER].stickId, STICK_ID);
+
+    await sph.uploadPendingKey(OTHER, STICK_ID, 'user');
+    const fetch = axios.calls[2];
+    assert.equal(fetch.method, 'get');
+    assert.deepEqual(fetch.config.params, { id: OTHER, isSticky: true, stickId: STICK_ID });
+    assert.equal(fetch.config.headers.Authorization, 'Token t');
+    assert.equal(axios.calls[3].url, 'https://example.test/api/upload-sk/');
+});
+
+test('pending key upload decides by the explicit kind, with the length heuristic only as fallback', async () => {
+    const axios = fakeAxios({ '/api/fetch-pkb/': () => bundle(1), '/api/upload-sk/': () => ({}) });
+    const sph = handlers(axios, fakeProtocol());
+    await sph.uploadPendingKey('short-id', STICK_ID, 'user');
+    assert.equal(axios.calls.filter((c) => c.url.endsWith('/api/upload-sk/')).length, 1, 'explicit user kind uploads');
+    await sph.uploadPendingKey(OTHER, STICK_ID, 'oneTime');
+    assert.equal(axios.calls.filter((c) => c.url.endsWith('/api/upload-sk/')).length, 1, 'explicit one-time kind never uploads');
+    await sph.uploadPendingKey(OTHER, STICK_ID);
+    assert.equal(axios.calls.filter((c) => c.url.endsWith('/api/upload-sk/')).length, 2, 'fallback: 36 characters is a user');
+});
+
+test('canDecrypt clears the pending flag on every outcome except a genuinely pending key', async () => {
+    const flags: { [key: string]: boolean } = {};
+    let answer: any = { partyExists: true };
+    const axios = fakeAxios({ '/api/fetch-sk/': () => answer });
+    const sph = handlers(axios, fakeProtocol());
+    const callbacks = { success: 0, pending: 0 };
+    const run = () => sph.canDecrypt('post', STICK_ID, OTHER, flags, () => callbacks.success++, () => callbacks.pending++);
+
+    // Pending: the owner is asked; the flag stays set and a repeat does not ask again.
+    assert.deepEqual(await run(), { canDecrypt: false, partyExists: true });
+    assert.equal(flags[STICK_ID + OTHER], true);
+    assert.deepEqual(await run(), { canDecrypt: false, partyExists: true });
+    assert.equal(axios.calls.length, 1);
+    assert.equal(callbacks.pending, 2);
+
+    // The owner uploaded: the listener clears the flag and the next call installs the key.
+    sph.senderKeyReceived(flags, STICK_ID, OTHER);
+    answer = { partyExists: true, senderKey: { key: 'k', identityKeyId: 3 } };
+    assert.deepEqual(await run(), { canDecrypt: true, partyExists: true });
+    assert.equal(flags[STICK_ID + OTHER], false);
+    assert.equal(callbacks.success, 1);
+
+    // The party is gone: the flag is cleared.
+    answer = { partyExists: false };
+    assert.deepEqual(await run(), { canDecrypt: false, partyExists: false });
+    assert.equal(flags[STICK_ID + OTHER], false);
+
+    // The request failed: the flag is cleared and the error surfaces.
+    answer = new Error('network');
+    await assert.rejects(run, /network/);
+    assert.equal(flags[STICK_ID + OTHER], false);
+
+    // A malformed answer is a typed error, not a TypeError on undefined.
+    answer = { partyExists: true, senderKey: { identityKeyId: 'three' } };
+    await assert.rejects(run, (error: any) => error instanceof StickProtocolHandlersError && /senderKey\.key/.test(error.message));
+    assert.equal(flags[STICK_ID + OTHER], false);
+});
+
+test('own sender key is re-established with the stick id attached', async () => {
+    const flags: { [key: string]: boolean } = {};
+    const protocol = fakeProtocol({ reinitMyStickySession: async (_user: string, key: any) => { protocol.received = key; return true; } });
+    const axios = fakeAxios({ '/api/fetch-sk/': () => ({ partyExists: true, senderKey: { id: 7, key: 'k', identityKeyId: 3, step: 4 } }) });
+    const sph = handlers(axios, protocol);
+    assert.deepEqual(await sph.canDecrypt('post', STICK_ID, USER, flags, () => {}, () => {}), { canDecrypt: true, partyExists: true });
+    assert.equal(protocol.received.stickId, STICK_ID);
+    assert.equal(protocol.received.step, 4);
+});
+
+test('malformed server responses are reported as typed errors', async () => {
+    const sph = handlers(fakeAxios({
+        '/api/fetch-pkbs/': () => ({ bundles: 'nope', usersId: [OTHER] }),
+        '/api/fetch-uploaded-sks/': () => ({ stickId: 42 }),
+        '/api/fetch-pkb/': () => ({ identityKeyId: 3 }),
+    }), fakeProtocol());
+    await assert.rejects(() => sph.uploadSenderKeys(STICK_ID, [OTHER]), (e: any) => e instanceof StickProtocolHandlersError && e.endpoint === 'fetch-pkbs' && e.field === 'bundles');
+    await assert.rejects(() => sph.getStickId([], [], false, 'self'), (e: any) => e instanceof StickProtocolHandlersError && e.field === 'stickId');
+    await assert.rejects(() => sph.checkPairwiseSession(OTHER, 'otid-2'), (e: any) => e instanceof StickProtocolHandlersError && /identityKey$/.test(e.field));
+});
+
+test('getActiveStickId reports a missing session instead of throwing', async () => {
+    const notFound: any = new Error('Request failed with status code 404');
+    notFound.response = { status: 404 };
+    let answer: any = notFound;
+    const axios = fakeAxios({ '/api/get-active-stick-id/': () => answer });
+    const sph = handlers(axios, fakeProtocol());
+    assert.deepEqual(await sph.getActiveStickId('party'), { exists: false, stickId: null, step: 0 });
+    answer = { exists: true, stickId: STICK_ID, step: 3 };
+    assert.deepEqual(await sph.getActiveStickId('party'), { exists: true, stickId: STICK_ID, step: 3 });
+    answer = { stickId: STICK_ID };
+    assert.deepEqual(await sph.getActiveStickId('party'), { exists: true, stickId: STICK_ID, step: 0 });
+    const boom: any = new Error('Request failed with status code 500');
+    boom.response = { status: 500 };
+    answer = boom;
+    await assert.rejects(() => sph.getActiveStickId('party'), /500/);
+});
+
+test('getStickId uploads missing sender keys and syncs the chain forward only', async () => {
+    const protocol = fakeProtocol({ getChainStep: async () => 2 });
+    const axios = fakeAxios({
+        '/api/fetch-uploaded-sks/': () => ({ stickId: STICK_ID, partyId: 'p', bundlesToFetch: [OTHER], step: 5 }),
+        '/api/fetch-pkbs/': () => ({ bundles: { [OTHER]: bundle(1) }, usersId: [OTHER] }),
+        '/api/upload-sks/': () => ({ success: true }),
+    });
+    const sph = handlers(axios, protocol);
+    const result = await sph.getStickId([], [OTHER], false, 'multi');
+    assert.equal(result.stickId, STICK_ID);
+    assert.deepEqual(result.connectionsIds, [OTHER]);
+    assert.ok(protocol.log.includes('ratchetChain'));
+    assert.equal(axios.calls[0].body.isSticky, true);
+});

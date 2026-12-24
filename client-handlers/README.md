@@ -1,0 +1,73 @@
+# stick-protocol-handlers
+
+Common client-side handlers for the [Stick protocol](https://github.com/sticknet/stick-protocol): the request
+sequences an app needs around the native library (sticky-session set-up, sender-key distribution, prekey refills,
+key rotation). They are one implementation; an integrator may write their own in any language.
+
+```
+yarn add stick-protocol-handlers
+```
+
+```ts
+import StickProtocolHandlers from 'stick-protocol-handlers';
+
+const handlers = new StickProtocolHandlers(StickProtocol, { axios, userId, userOneTimeId, URL, token });
+```
+
+`StickProtocol` is the native module (see the `StickProtocol` type for the methods used). `axios` is the HTTP
+client described below.
+
+## Wire contract
+
+The handlers call the server library's endpoints as the Sticknet engine exposes them under `/api/`. Two conventions
+sit between the handlers and the server, and both are the integrator's `axios` instance's job:
+
+- **Request bodies** are written in camelCase (`stickId`, `usersId`, `forUser`) and must reach the server in
+  snake_case (`stick_id`, `users_id`, `for_user`). The supplied `axios.post` converts them.
+- **Query strings** are passed as a `params` object (`fetch-pkb` is the one GET endpoint) and are *not* converted;
+  the server reads both spellings of every query parameter it defines (`id`, `isSticky`/`is_sticky`,
+  `stickId`/`stick_id`).
+- **Responses** must arrive camelCased (`stickId`, `bundlesToFetch`, `senderKey`, `identityKeyId`); the supplied
+  `axios` converts them.
+
+The handlers validate the shape of every response field they read and throw `StickProtocolHandlersError`
+(with `endpoint` and `field`) when it is not what the server library documents, instead of failing later on an
+undefined value.
+
+| Endpoint | Method | Sent by | Body or params | Read from the response |
+|---|---|---|---|---|
+| `fetch-uploaded-sks/` | POST | `getStickId`, `checkStandardSessionKeys` | `groupsIds`, `connectionsIds`, `isSticky`, `isProfile`, `type`, optional `partyId`, `stickId` | `stickId`, `partyId`, `bundlesToFetch`, `step`, `members` |
+| `fetch-pkbs/` | POST | `uploadSenderKeys` | `usersId` or `groupId`, and `stickId` | `bundles` (by user id), `usersId` |
+| `fetch-pkb/` | GET | `checkPairwiseSession`, `uploadPendingKey` | `id`, `isSticky`, `stickId` (sticky only) | a PreKeyBundle |
+| `upload-sks/` | POST | `uploadSenderKeys` | `keys` (by user id), `usersId` | — |
+| `upload-sk/` | POST | `uploadPendingKey` | `preKeyId`, `identityKeyId`, `key`, `stickId`, `forUser` | — |
+| `fetch-sk/` | POST | `canDecrypt` | `stickId`, `memberId`, `isInvitation` | `partyExists`, `senderKey` (`key`, `identityKeyId`, and for the owner `id`, `step`) |
+| `upload-pre-keys/` | POST | `refillPreKeys` | `preKeys`, `nextPreKeyId` | — |
+| `get-active-stick-id/` | POST | `getActiveStickId` | `partyId` | `stickId`, `step`; 404 when the caller has no session for the party |
+| `fetch-standard-sks/` | POST | `fetchStandardSenderKey`, `checkStandardSessionKeys` | `stickId`, `keysToFetch`, `groupId` | `senderKeys` (by one-time id) |
+| `upload-standard-sks/` | POST | `checkStandardSessionKeys` | `stickId`, `keysToUpload` | — |
+| `update-active-spk/`, `update-active-ik/` | POST | `refreshSignedPreKey`, `refreshIdentityKey` | the key the native library returns | — |
+
+Every bundle fetch for a sticky session carries the session's `stickId`, so the server can authorise it by
+session membership: members of a Party who are neither connected nor in a common group with the caller are still
+participants of the session.
+
+## Pending sender keys
+
+`canDecrypt` takes the integrator's `fetchingSenderKeys` map, keyed by `stickId + memberId`. The flag is set when the
+server answers that the key is pending (the owner has been asked to upload it) and stays set until the owner's
+upload arrives; the integrator's listener for that event calls `senderKeyReceived(fetchingSenderKeys, stickId,
+memberId)` before calling `canDecrypt` again. Every other outcome, including a failed request, clears the flag.
+
+## Identifying members
+
+`uploadPendingKey(memberId, stickId, memberIdKind)` takes `'user'` or `'oneTime'`. A sticky session's sender key is
+uploaded only for a user id. Without the kind the pre-1.3.0 heuristic (36 characters means a user id) is used;
+pass the kind.
+
+## Development
+
+```
+npm run build   # compiles src/ to dist/ with declarations
+npm test        # compiles and runs test/ on Node's built-in runner
+```
