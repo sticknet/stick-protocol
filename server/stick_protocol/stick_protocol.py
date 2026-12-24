@@ -680,8 +680,11 @@ class StickProtocol():
             sender_keys = []
             for sender_key in sender_keys_list:
                 stick_id = sender_key.party_id + str(sender_key.chain_id)
+                # pre_key is None when the PreKey row was pruned before the sender key was uploaded; the client
+                # then cannot re-establish this session and starts a new chain, which is the documented outcome.
                 key = {'id': sender_key.key_id, 'key': sender_key.key, 'stick_id': stick_id, 'step': sender_key.step,
-                       'identity_key_id': sender_key.identity_key.key_id, 'pre_key_id': sender_key.pre_key.key_id}
+                       'identity_key_id': sender_key.identity_key.key_id,
+                       'pre_key_id': sender_key.pre_key.key_id if sender_key.pre_key_id else None}
                 sender_keys.append(key)
             bundle['sender_keys'] = sender_keys
             user.save()

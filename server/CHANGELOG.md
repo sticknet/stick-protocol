@@ -30,6 +30,7 @@ Changed
   login response carried an id the server had not stored (S8).
 - `process_sender_key` and `process_sender_keys` accept a sender key whose PreKey row the server
   no longer holds (pruned); the key is stored without the link.
+- The login bundle reports `pre_key_id: None` for such a sender key instead of failing the login.
 - `get_sender_key` and `get_pre_key_bundles` catch the exceptions they mean instead of everything
   (S11). `get_pre_key_bundles` also leaves out a user without active key material instead of
   raising on it.
