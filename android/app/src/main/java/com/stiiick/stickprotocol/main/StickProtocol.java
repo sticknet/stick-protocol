@@ -836,15 +836,13 @@ public class StickProtocol {
     public String decryptStickyKey(String senderId, String cipher, int identityKeyId) {
         int activeIdentityKeyId = Preferences.getActiveIdentityKeyId(context);
         // Swap identity key if needed
-        boolean success = true;
-        if (activeIdentityKeyId != identityKeyId)
-            success = swapIdentityKey(identityKeyId);
-        if (!success) return null;
-        String key = decryptTextPairwise(senderId, true, cipher);
-        // Reverse identity key back if was swapped
-        if (activeIdentityKeyId != identityKeyId)
-            swapIdentityKey(activeIdentityKeyId);
-        return key;
+        if (activeIdentityKeyId != identityKeyId && !swapIdentityKey(identityKeyId)) return null;
+        try {
+            return decryptTextPairwise(senderId, true, cipher);
+        } finally {
+            // The swap is in-memory and process-wide; it must not outlive this call, even on an exception.
+            if (activeIdentityKeyId != identityKeyId) swapIdentityKey(activeIdentityKeyId);
+        }
     }
 
     /***
@@ -1337,6 +1335,7 @@ public class StickProtocol {
      * This method is used to reset the database on a user's device wiping all keys data.
      */
     public void resetDatabase() {
+        IdentityKeyUtil.useActiveIdentityKey(context);
         DatabaseFactory.getInstance(context).resetDatabase(context);
         Preferences.resetPreferences(context);
     }

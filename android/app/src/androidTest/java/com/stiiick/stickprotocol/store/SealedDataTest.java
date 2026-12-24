@@ -44,8 +44,12 @@ public class SealedDataTest {
     @Test
     public void databaseSecretIsStableAndAnUnsealedLegacySecretGetsSealed() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        // Other tests open the real database with the secret stored here; put it back exactly as found.
+        String savedEncrypted = Preferences.getDatabaseEncryptedSecret(context);
+        String savedUnencrypted = Preferences.getDatabaseUnencryptedSecret(context);
         PreferenceManager.getDefaultSharedPreferences(context).edit()
                 .remove("pref_database_encrypted_secret").remove("pref_database_unencrypted_secret").commit();
+        try {
         DatabaseSecretProvider provider = new DatabaseSecretProvider(context);
         DatabaseSecret first = provider.getOrCreateDatabaseSecret();
         assertEquals(first.asString(), provider.getOrCreateDatabaseSecret().asString());
@@ -58,7 +62,11 @@ public class SealedDataTest {
         assertNull(Preferences.getDatabaseUnencryptedSecret(context));
         assertNotNull(Preferences.getDatabaseEncryptedSecret(context));
         assertEquals(migrated.asString(), provider.getOrCreateDatabaseSecret().asString());
-
-        PreferenceManager.getDefaultSharedPreferences(context).edit().remove("pref_database_encrypted_secret").commit();
+        } finally {
+            PreferenceManager.getDefaultSharedPreferences(context).edit()
+                    .remove("pref_database_encrypted_secret").remove("pref_database_unencrypted_secret").commit();
+            if (savedEncrypted != null) Preferences.setDatabaseEncryptedSecret(context, savedEncrypted);
+            if (savedUnencrypted != null) Preferences.setDatabaseUnencryptedSecret(context, savedUnencrypted);
+        }
     }
 }

@@ -17,6 +17,7 @@ import androidx.annotation.Nullable;
 import com.stiiick.stickprotocol.util.Base64;
 
 import net.sqlcipher.database.SQLiteDatabase;
+import net.sqlcipher.database.SQLiteException;
 
 import org.whispersystems.libsignal.groups.SenderKeyName;
 import org.whispersystems.libsignal.groups.state.SenderKeyRecord;
@@ -62,28 +63,47 @@ public class SenderKeyDatabase extends Database {
         }
         if (hasLegacyTable(database)) {
             String hash = String.valueOf(senderKeyName.hashCode());
-            record = query(database, LEGACY_TABLE_NAME, LEGACY_KEY_ID + " = ?", hash);
-            if (record != null) {
-                // Move the row under its full name. Two names sharing a hash shared this row already; the second
-                // of them starts a fresh session, which is what happens today when the hash collides.
-                insertSenderKey(senderKeyName, record);
-                database.delete(LEGACY_TABLE_NAME, LEGACY_KEY_ID + " = ?", new String[]{hash});
-                return record;
+            try {
+                record = query(database, LEGACY_TABLE_NAME, LEGACY_KEY_ID + " = ?", hash);
+                if (record != null) {
+                    // Move the row under its full name, in one transaction so a failed copy keeps the legacy row.
+                    // Two names sharing a hash shared this row already; the second of them starts a fresh session,
+                    // which is what happened before this version when the hash collided.
+                    database.beginTransaction();
+                    try {
+                        insert(database, senderKeyName, record);
+                        database.delete(LEGACY_TABLE_NAME, LEGACY_KEY_ID + " = ?", new String[]{hash});
+                        database.setTransactionSuccessful();
+                    } finally {
+                        database.endTransaction();
+                    }
+                    return record;
+                }
+                dropLegacyTableIfEmpty(database);
+            } catch (SQLiteException e) {
+                // The legacy table went away under us (a reset on another thread). Re-probe on the next call.
+                legacyTablePresent = null;
             }
-            dropLegacyTableIfEmpty(database);
         }
         return null;
     }
 
     public void insertSenderKey(@NonNull SenderKeyName senderKeyName, @NonNull SenderKeyRecord record) {
-        SQLiteDatabase database = databaseHelper.fetchWritableDatabase();
+        insert(databaseHelper.fetchWritableDatabase(), senderKeyName, record);
+    }
+
+    private static void insert(SQLiteDatabase database, SenderKeyName senderKeyName, SenderKeyRecord record) {
         ContentValues contentValues = new ContentValues();
         contentValues.put(NAME, senderKeyName.serialize());
         contentValues.put(KEY, Base64.encodeBytes(record.serialize()));
-        database.replace(TABLE_NAME, null, contentValues);
+        // replace() swallows failures and returns -1; a sender key that did not get written must not look written.
+        database.replaceOrThrow(TABLE_NAME, null, contentValues);
     }
 
-    /** Called after the tables were dropped and recreated (logout), so the cached answer is not reused. */
+    /**
+     * Called around a reset (logout), which drops the legacy table, so neither a lookup that started before the
+     * reset nor one that starts after it trusts the cached answer.
+     */
     void legacyTableMayHaveChanged() {
         legacyTablePresent = null;
     }

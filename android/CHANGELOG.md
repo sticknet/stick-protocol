@@ -24,6 +24,16 @@ Changed
   library's preferences from backups and device transfers.
 - Build: the repository's `gradle.properties` no longer pins a machine-specific JDK path.
 
+- A sealed database secret the device's Keystore cannot open (preferences restored or
+  transferred from another device, or a lost Keystore entry) no longer fails every launch:
+  the unreadable database is discarded, the library's preferences are reset and a new secret
+  is created, so the app sees a logged-out device and the keys come back from the server at
+  login. The Keychain's own preferences file is excluded from backups and transfers too.
+- Inserts into the identity-key and sender-key tables fail loudly instead of returning -1;
+  the move of a legacy sender-key row is one transaction. The identity-key copy from
+  SharedPreferences is settled before a rotation, is deleted unread when no account is
+  active, and the next-id counter is kept ahead of every stored key.
+
 Added
 - Instrumented tests (`app/src/androidTest`): version-1 database upgrades with every row
   intact and legacy sender keys resolved by hash; fresh database keyed by name; reset clears

@@ -105,7 +105,7 @@ public class IdentityKeyDatabase extends Database {
         contentValues.put(PRIVATE_KEY, Base64.encodeBytes(record.getKeyPair().getPrivateKey().serialize()));
         contentValues.put(TIMESTAMP, record.getTimestamp());
 
-        database.replace(TABLE_NAME, null, contentValues);
+        database.replaceOrThrow(TABLE_NAME, null, contentValues);
     }
 
 

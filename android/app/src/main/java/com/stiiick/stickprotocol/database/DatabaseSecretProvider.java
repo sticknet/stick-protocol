@@ -12,6 +12,7 @@ package com.stiiick.stickprotocol.database;
 import android.content.Context;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.stiiick.stickprotocol.store.KeyStoreHelper;
 import com.stiiick.stickprotocol.util.Preferences;
@@ -22,18 +23,41 @@ import java.security.SecureRandom;
 public class DatabaseSecretProvider {
 
     private final Context context;
+    private final String  databaseName;
 
     public DatabaseSecretProvider(@NonNull Context context) {
-        this.context = context.getApplicationContext();
+        this(context, SQLCipherOpenHelper.DATABASE_NAME);
+    }
+
+    DatabaseSecretProvider(@NonNull Context context, @NonNull String databaseName) {
+        this.context      = context.getApplicationContext();
+        this.databaseName = databaseName;
     }
 
     public DatabaseSecret getOrCreateDatabaseSecret() {
         String unencryptedSecret = Preferences.getDatabaseUnencryptedSecret(context);
         String encryptedSecret   = Preferences.getDatabaseEncryptedSecret(context);
 
-        if      (unencryptedSecret != null) return getUnencryptedDatabaseSecret(context, unencryptedSecret);
-        else if (encryptedSecret != null)   return getEncryptedDatabaseSecret(encryptedSecret);
-        else                                return createAndStoreDatabaseSecret(context);
+        if (unencryptedSecret != null) return getUnencryptedDatabaseSecret(context, unencryptedSecret);
+        if (encryptedSecret != null) {
+            DatabaseSecret secret = getEncryptedDatabaseSecret(encryptedSecret);
+            if (secret != null) return secret;
+            // The sealed secret cannot be opened on this device: the preferences were restored or transferred from
+            // another device or install (the database itself is excluded from both), or the Keystore entry is gone.
+            // Nothing the secret protected is readable, so start over instead of failing at every launch; the
+            // account's keys are recovered from the server at the next login.
+            discardUnreadableDatabase(context, databaseName);
+        }
+        return createAndStoreDatabaseSecret(context);
+    }
+
+    private static void discardUnreadableDatabase(@NonNull Context context, @NonNull String databaseName) {
+        java.io.File database = context.getDatabasePath(databaseName);
+        for (String suffix : new String[]{"", "-journal", "-wal", "-shm"}) {
+            //noinspection ResultOfMethodCallIgnored
+            new java.io.File(database.getPath() + suffix).delete();
+        }
+        Preferences.resetPreferences(context);
     }
 
     /**
@@ -53,9 +77,10 @@ public class DatabaseSecretProvider {
         }
     }
 
-    private DatabaseSecret getEncryptedDatabaseSecret(@NonNull String serializedEncryptedSecret) {
+    private @Nullable DatabaseSecret getEncryptedDatabaseSecret(@NonNull String serializedEncryptedSecret) {
         KeyStoreHelper.SealedData encryptedSecret = KeyStoreHelper.SealedData.fromString(serializedEncryptedSecret);
-        return new DatabaseSecret(KeyStoreHelper.unseal(encryptedSecret));
+        byte[] secret = KeyStoreHelper.tryUnseal(encryptedSecret);
+        return secret == null ? null : new DatabaseSecret(secret);
     }
 
     private DatabaseSecret createAndStoreDatabaseSecret(@NonNull Context context) {

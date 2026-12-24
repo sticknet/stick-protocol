@@ -15,6 +15,7 @@ import com.stiiick.stickprotocol.database.DatabaseFactory;
 import com.stiiick.stickprotocol.database.IdentityKeyRecord;
 
 import org.junit.Before;
+import java.util.Arrays;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.whispersystems.libsignal.IdentityKey;
@@ -96,5 +97,56 @@ public class IdentityKeyUtilTest {
         IdentityKeyUtil.useActiveIdentityKey(context);
         assertArrayEquals(secondPublic, IdentityKeyUtil.getIdentityKey(context).serialize());
         assertFalse(IdentityKeyUtil.useIdentityKey(context, 999));
+    }
+
+    @Test
+    public void staleCopyWithNoActiveAccountIsDeletedNotResurrected() {
+        // Logout never removed the copy before 1.3.0, so an upgraded device that logged out still carries the
+        // previous account's pair. With no active account it must vanish, not become the next account's key.
+        ECKeyPair stale = Curve.generateKeyPair();
+        legacyPreferences.edit()
+                .putString(IdentityKeyUtil.LEGACY_PUBLIC_KEY_PREF, Base64.encodeBytes(new IdentityKey(stale.getPublicKey()).serialize()))
+                .putString(IdentityKeyUtil.LEGACY_PRIVATE_KEY_PREF, Base64.encodeBytes(stale.getPrivateKey().serialize()))
+                .commit();
+        assertFalse(IdentityKeyUtil.hasIdentityKey(context));
+        assertFalse(legacyPreferences.contains(IdentityKeyUtil.LEGACY_PUBLIC_KEY_PREF));
+
+        IdentityKeyUtil.generateIdentityKeys(context);
+        assertFalse(Arrays.equals(stale.getPublicKey().serialize(),
+                IdentityKeyUtil.getIdentityKeyPair(context).getPublicKey().getPublicKey().serialize()));
+    }
+
+    @Test
+    public void rotationBeforeTheFirstReadKeepsTheCopyOnlyKey() {
+        ECKeyPair old = Curve.generateKeyPair();
+        legacyPreferences.edit()
+                .putString(IdentityKeyUtil.LEGACY_PUBLIC_KEY_PREF, Base64.encodeBytes(new IdentityKey(old.getPublicKey()).serialize()))
+                .putString(IdentityKeyUtil.LEGACY_PRIVATE_KEY_PREF, Base64.encodeBytes(old.getPrivateKey().serialize()))
+                .commit();
+        Preferences.setActiveIdentityKeyId(context, 7);
+        Preferences.setNextIdentityKeyId(context, 8);
+        DatabaseFactory.getIdentityKeyDatabase(context).removeIdentityKey(7);
+
+        // No read in between: refreshIdentityKey goes straight to generateIdentityKeys.
+        IdentityKeyUtil.generateIdentityKeys(context);
+
+        assertEquals(8, Preferences.getActiveIdentityKeyId(context));
+        assertArrayEquals(old.getPublicKey().serialize(),
+                DatabaseFactory.getIdentityKeyDatabase(context).getIdentityKey(7).getKeyPair().getPublicKey().serialize());
+        assertFalse(legacyPreferences.contains(IdentityKeyUtil.LEGACY_PRIVATE_KEY_PREF));
+    }
+
+    @Test
+    public void nextIdNeverPointsAtAStoredKey() {
+        IdentityKeyUtil.generateIdentityKeys(context);
+        IdentityKeyUtil.generateIdentityKeys(context);
+        int highest = Preferences.getActiveIdentityKeyId(context);
+        // Stale counter, as after preferences restored from an older state; the copy triggers the migration pass.
+        Preferences.setNextIdentityKeyId(context, 0);
+        legacyPreferences.edit().putString(IdentityKeyUtil.LEGACY_PUBLIC_KEY_PREF, "x").putString(IdentityKeyUtil.LEGACY_PRIVATE_KEY_PREF, "y").commit();
+
+        IdentityKeyUtil.getIdentityKey(context);
+
+        assertEquals(highest + 1, Preferences.getNextIdentityKeyId(context));
     }
 }

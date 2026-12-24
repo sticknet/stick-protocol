@@ -66,6 +66,9 @@ public class IdentityKeyUtil {
 
     /** Generates a new identity key, stores it in the database and makes it the active one. */
     public static void generateIdentityKeys(@NonNull Context context) {
+        // Settle the pre-1.3.0 copy first: a rotation that runs before the first read must not retire a key the
+        // database has not got yet, and a stale copy from a logged-out account must never become the new key.
+        migrateLegacyPreferences(context);
         ECKeyPair keyPair = Curve.generateKeyPair();
         int identityKeyId = Preferences.getNextIdentityKeyId(context);
         long now = System.currentTimeMillis();
@@ -108,10 +111,14 @@ public class IdentityKeyUtil {
     }
 
     /**
-     * Removes the pre-1.3.0 plaintext copy of the identity key pair from SharedPreferences. The database already
-     * holds every identity key the account ever had, so normally there is nothing to carry over. If the database
-     * has no record for the active id, the copy is the only remaining source and is stored in the database first,
-     * under the active id, or under the id of the record holding the same public key.
+     * Removes the pre-1.3.0 plaintext copy of the identity key pair from SharedPreferences.
+     *
+     * The database already holds every identity key the account ever had, so normally there is nothing to carry
+     * over, and the copy is deleted. The copy is used only when the preferences name an active identity key that the
+     * database does not have: then it is the last remaining source and is stored first, under the active id, or the
+     * id of the record holding the same public key. When no account is active the copy is a leftover of a logout
+     * (logout never removed it before 1.3.0) and is deleted without being read. If storing it fails, the copy stays
+     * for the next attempt.
      */
     static void migrateLegacyPreferences(@NonNull Context context) {
         SharedPreferences preferences = preferences(context);
@@ -121,7 +128,7 @@ public class IdentityKeyUtil {
         try {
             IdentityKeyDatabase database = DatabaseFactory.getIdentityKeyDatabase(context);
             int activeId = Preferences.getActiveIdentityKeyId(context);
-            if (activeId < 0 || database.getIdentityKey(activeId) == null) {
+            if (activeId >= 0 && database.getIdentityKey(activeId) == null) {
                 String publicValue  = preferences.getString(LEGACY_PUBLIC_KEY_PREF, null);
                 String privateValue = preferences.getString(LEGACY_PRIVATE_KEY_PREF, null);
                 if (publicValue != null && privateValue != null) {
@@ -136,22 +143,30 @@ public class IdentityKeyUtil {
                     if (match != null) {
                         Preferences.setActiveIdentityKeyId(context, match.getId());
                     } else {
-                        int keyId = activeId >= 0 ? activeId : Preferences.getNextIdentityKeyId(context);
                         IdentityKey  publicKey  = new IdentityKey(publicBytes, 0);
                         ECPrivateKey privateKey = Curve.decodePrivatePoint(Base64.decode(privateValue));
                         long timestamp = Preferences.getActiveIdentityKeyTimestamp(context);
-                        database.insertIdentityKey(keyId, new IdentityKeyRecord(keyId, timestamp, new ECKeyPair(publicKey.getPublicKey(), privateKey)));
-                        Preferences.setActiveIdentityKeyId(context, keyId);
-                        if (keyId >= Preferences.getNextIdentityKeyId(context)) {
-                            Preferences.setNextIdentityKeyId(context, keyId + 1);
-                        }
+                        database.insertIdentityKey(activeId, new IdentityKeyRecord(activeId, timestamp, new ECKeyPair(publicKey.getPublicKey(), privateKey)));
                     }
                 }
             }
+            advanceNextIdPastStoredKeys(context, database);
         } catch (IOException | InvalidKeyException e) {
             // The copy is unreadable; there is nothing in it worth keeping.
+        } catch (RuntimeException e) {
+            // The database write failed; keep the copy so the next read tries again.
+            return;
         }
         preferences.edit().remove(LEGACY_PUBLIC_KEY_PREF).remove(LEGACY_PRIVATE_KEY_PREF).commit();
+    }
+
+    /** The next-id counter is the only guard against overwriting a stored key; keep it ahead of every record. */
+    private static void advanceNextIdPastStoredKeys(@NonNull Context context, @NonNull IdentityKeyDatabase database) {
+        int next = Preferences.getNextIdentityKeyId(context);
+        for (IdentityKeyRecord record : database.getAllIdentityKeys()) {
+            if (record.getId() >= next) next = record.getId() + 1;
+        }
+        Preferences.setNextIdentityKeyId(context, next);
     }
 
     private static SharedPreferences preferences(@NonNull Context context) {

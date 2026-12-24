@@ -13,6 +13,7 @@ import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -54,6 +55,19 @@ public final class KeyStoreHelper {
             return new SealedData(iv, data);
         } catch (NoSuchAlgorithmException | NoSuchPaddingException | InvalidKeyException | IllegalBlockSizeException | BadPaddingException e) {
             throw new AssertionError(e);
+        }
+    }
+
+    /**
+     * Like {@link #unseal}, but returns null when the Keystore cannot open the data: the entry is missing (the
+     * preferences came from another device or install) or the data does not authenticate.
+     */
+    public static @Nullable byte[] tryUnseal(@NonNull SealedData sealedData) {
+        if (!hasKeyStoreEntry()) return null;
+        try {
+            return unseal(sealedData);
+        } catch (AssertionError | RuntimeException e) {
+            return null;
         }
     }
 
