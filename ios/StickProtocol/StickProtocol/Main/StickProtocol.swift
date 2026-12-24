@@ -30,6 +30,12 @@ public class SP {
         return UserDefaults(suiteName: accessGroup) ?? .standard
     }
 
+    /// Serialises every operation that advances or replaces one of this account's own sender-key chains:
+    /// encryption, explicit ratcheting, session creation and re-establishment. Each call builds its own
+    /// SignalContext, whose lock protects nothing across calls; re-establishment reads the chain, decides, then
+    /// writes it, and an encryption between those steps would be undone by the write.
+    private static let chainLock = NSLock()
+
     /// The one place the password Keychain item is described. It is synchronisable, so a user who restores a
     /// device keeps their password; it is readable only while the device is unlocked, since every reader runs in
     /// a foreground flow (login, key generation, Vault decryption).
@@ -42,16 +48,25 @@ public class SP {
         return userId + "-password"
     }
 
-    /// Stores the password, replacing any existing item: SimpleKeychain updates only the value of an item that is
-    /// already there, so without the delete an item written before 1.3.0 would keep its old accessibility class.
-    private func storePassword(_ password: String, for userId: String) {
-        let keychain = passwordKeychain()
+    /// Stores the password. An existing item is updated in place, value and accessibility class together, so there
+    /// is never a moment without a stored password; an item is added only when none exists. Returns false when the
+    /// Keychain refused the write, which the initialisation methods report as their own failure.
+    @discardableResult
+    private func storePassword(_ password: String, for userId: String) -> Bool {
         let key = passwordKey(userId)
-        try? keychain.deleteItem(forKey: key)
+        let status = PasswordItem.update(service: service, accessGroup: accessGroup, account: key,
+                                         data: Data(password.utf8), accessibility: PasswordItem.accessibility)
+        if status == errSecSuccess { return true }
+        if status != errSecItemNotFound {
+            spLog("password item not updated: \(status)")
+            return false
+        }
         do {
-            try keychain.set(password, forKey: key)
+            try passwordKeychain().set(password, forKey: key)
+            return true
         } catch {
-            spLog("password not stored in the Keychain: \(error)")
+            spLog("password item not added: \(error)")
+            return false
         }
     }
 
@@ -88,7 +103,10 @@ public class SP {
      *                          * password salt
      */
     public func initialize(userId: String, password: String, progressEvent: (([String: Any]) -> Void)?) -> [String: Any] {
-        storePassword(password, for: userId)
+        guard storePassword(password, for: userId) else {
+            spLog("initialize: password not stored; without it no later key can be encrypted")
+            return [:]
+        }
         do {
             let passwordSalt = try PasswordCrypto.randomBytes(PasswordCrypto.saltLength)
             let passwordHash = try PasswordCrypto.passwordHash(password: password, salt: passwordSalt)
@@ -179,99 +197,142 @@ public class SP {
     public func reInitialize(bundle: Dictionary<String, Any>, password: String, userId: String,
                              progressEvent: (([String: Any]) -> Void)?) -> Bool {
         guard let localId = spUInt32(bundle["localId"]),
-              let identityKeys = bundle["identityKeys"] as? [[String: Any]],
-              let signedPreKeys = bundle["signedPreKeys"] as? [[String: Any]],
-              let preKeys = bundle["preKeys"] as? [[String: Any]] else {
+              let identityKeyEntries = bundle["identityKeys"] as? [[String: Any]],
+              let signedPreKeyEntries = bundle["signedPreKeys"] as? [[String: Any]],
+              let preKeyEntries = bundle["preKeys"] as? [[String: Any]] else {
             spLog("reInitialize: bundle is missing localId or a key array")
             return false
         }
         let senderKeys = bundle["senderKeys"] as? [[String: Any]] ?? []
+        let totalKeys = identityKeyEntries.count + signedPreKeyEntries.count + preKeyEntries.count + senderKeys.count
+        var count = 0
+        func report() {
+            count += 1
+            progressEvent?(["progress": count, "total": totalKeys])
+        }
 
-        defaults.set(userId, forKey: SPDefaultsKey.userId)
-        storePassword(password, for: userId)
+        // Phase 1: parse, decrypt and check every key before anything is written or published, so a malformed
+        // bundle or a wrong password changes nothing on the device.
+        let identityKeys: [RestoredKey]
+        let signedPreKeys: [RestoredKey]
+        let preKeys: [RestoredKey]
         do {
+            identityKeys = try identityKeyEntries.map { try RestoredKey(entry: $0, password: password, kind: "identity key") }
+            signedPreKeys = try signedPreKeyEntries.map { try RestoredKey(entry: $0, password: password, kind: "signed prekey") }
+            preKeys = try preKeyEntries.map { try RestoredKey(entry: $0, password: password, kind: "prekey") }
+            // The account has exactly one active identity key and one active signed prekey; without them a later
+            // lookup would generate an identity the server has never seen.
+            guard identityKeys.filter({ $0.active }).count == 1 else { throw SPError.malformedInput("bundle has \(identityKeys.filter { $0.active }.count) active identity keys") }
+            guard signedPreKeys.filter({ $0.active }).count == 1 else { throw SPError.malformedInput("bundle has \(signedPreKeys.filter { $0.active }.count) active signed prekeys") }
+            guard identityKeys.allSatisfy({ $0.id <= KeyLimits.maxIdentityKeyId }) else { throw SPError.malformedInput("identity key id out of range") }
+            guard signedPreKeys.allSatisfy({ $0.signature != nil }) else { throw SPError.malformedInput("signed prekey without signature") }
+        } catch {
+            spLog("reInitialize: \(error)")
+            return false
+        }
+        count = identityKeys.count + signedPreKeys.count + preKeys.count
+        progressEvent?(["progress": count, "total": totalKeys])
+
+        // Phase 2: publish the account and store the keys. A failure here is a storage failure; the account state
+        // is removed again when there was none before, so a failed login does not look like a logged-in device.
+        let hadAccount = defaults.string(forKey: SPDefaultsKey.userId) != nil
+        defaults.set(userId, forKey: SPDefaultsKey.userId)
+        do {
+            guard storePassword(password, for: userId) else { throw SPError.storage("password not stored") }
             let manager = try encryptionManager()
             guard let keyHelper = manager.keyHelper() else { throw SPError.storage("no key helper") }
             manager.storage.setLocalRegistrationId(localId: localId)
 
-            let totalKeys = identityKeys.count + signedPreKeys.count + preKeys.count + senderKeys.count
-            var count = 0
-            func report() {
-                count += 1
-                progressEvent?(["progress": count, "total": totalKeys])
-            }
-
             for key in identityKeys {
-                guard let keyId = spUInt32(key["id"]), let timestamp = spInt64(key["timestamp"]),
-                      let publicKey = spBase64(key["public"]), let cipher = key["cipher"] as? String,
-                      let salt = key["salt"] as? String else {
-                    throw SPError.malformedInput("identity key entry")
+                let identityKeyPair = try IdentityKeyPair(publicKey: key.publicKey, privateKey: key.privateKey)
+                guard manager.storage.storeIdentityKey(identityKeyId: key.id, timestamp: key.timestamp, identityKeyPair: identityKeyPair) else {
+                    throw SPError.storage("identity key \(key.id) not stored")
                 }
-                let privateKey = try PasswordCrypto.decrypt(cipherBase64: cipher, saltBase64: salt, password: password)
-                let identityKeyPair = try IdentityKeyPair(publicKey: publicKey, privateKey: privateKey)
-                guard manager.storage.storeIdentityKey(identityKeyId: keyId, timestamp: timestamp, identityKeyPair: identityKeyPair) else {
-                    throw SPError.storage("identity key \(keyId) not stored")
-                }
-                if spBool(key["active"]) == true {
+                if key.active {
                     _ = manager.storage.setActiveIdentityKeyPair(keyPair: identityKeyPair)
-                    defaults.set(keyId, forKey: SPDefaultsKey.activeIdentityKeyId)
-                    defaults.set(timestamp, forKey: SPDefaultsKey.activeIdentityKeyTimestamp)
+                    defaults.set(key.id, forKey: SPDefaultsKey.activeIdentityKeyId)
+                    defaults.set(key.timestamp, forKey: SPDefaultsKey.activeIdentityKeyTimestamp)
                 }
-                report()
             }
-
             for key in signedPreKeys {
-                guard let keyId = spUInt32(key["id"]), let timestamp = spInt64(key["timestamp"]), timestamp >= 0,
-                      let publicKey = spBase64(key["public"]), let signature = spBase64(key["signature"]),
-                      let cipher = key["cipher"] as? String, let salt = key["salt"] as? String else {
-                    throw SPError.malformedInput("signed prekey entry")
-                }
-                let privateKey = try PasswordCrypto.decrypt(cipherBase64: cipher, saltBase64: salt, password: password)
-                let keyPair = try KeyPair(publicKey: publicKey, privateKey: privateKey)
-                guard let signedPreKey = keyHelper.createSignedPreKey(withKeyId: keyId, keyPair: keyPair, signature: signature, timestamp: UInt64(timestamp)),
+                let keyPair = try KeyPair(publicKey: key.publicKey, privateKey: key.privateKey)
+                guard let signature = key.signature,
+                      let signedPreKey = keyHelper.createSignedPreKey(withKeyId: key.id, keyPair: keyPair, signature: signature, timestamp: UInt64(key.timestamp)),
                       let data = signedPreKey.serializedData() else {
-                    throw SPError.cryptoFailure("signed prekey \(keyId) did not build")
+                    throw SPError.cryptoFailure("signed prekey \(key.id) did not build")
                 }
                 guard manager.storage.storeSignedPreKey(data, signedPreKeyId: signedPreKey.preKeyId) else {
-                    throw SPError.storage("signed prekey \(keyId) not stored")
+                    throw SPError.storage("signed prekey \(key.id) not stored")
                 }
-                if spBool(key["active"]) == true {
+                if key.active {
                     defaults.set(signedPreKey.preKeyId, forKey: SPDefaultsKey.activeSignedPreKeyId)
-                    defaults.set(timestamp, forKey: SPDefaultsKey.activeSignedPreKeyTimestamp)
+                    defaults.set(key.timestamp, forKey: SPDefaultsKey.activeSignedPreKeyTimestamp)
                 }
-                report()
             }
-
             for key in preKeys {
-                try storePreKey(key, password: password, manager: manager, keyHelper: keyHelper)
-                report()
+                try store(preKey: key, manager: manager, keyHelper: keyHelper)
             }
-
-            for key in senderKeys {
-                if !reinitMyStickySession(userId: userId, senderKey: key) {
-                    spLog("reInitialize: sticky session \(key["stickId"] ?? "?") not re-established; it is fetched again when needed")
-                }
-                report()
-            }
-            return true
         } catch {
             spLog("reInitialize failed: \(error)")
+            if !hadAccount { resetDatabase() }
             return false
+        }
+
+        // Phase 3: the account's own sticky sessions. One that cannot be re-established is fetched again when it
+        // is next needed, so it does not fail the login.
+        for key in senderKeys {
+            if !reinitMyStickySession(userId: userId, senderKey: key) {
+                spLog("reInitialize: sticky session \(key["stickId"] ?? "?") not re-established; it is fetched again when needed")
+            }
+            report()
+        }
+        return true
+    }
+
+    /// One key of a server bundle, decrypted and checked: a 32-byte private scalar that belongs to the entry's
+    /// 33-byte public key, a non-negative timestamp, and an id. The check against the public key is what turns a
+    /// wrong password into a reported failure instead of a store full of unusable keys.
+    private struct RestoredKey {
+        let id: UInt32
+        let publicKey: Data
+        let privateKey: Data
+        let timestamp: Int64
+        let signature: Data?
+        let active: Bool
+
+        init(entry: [String: Any], password: String, kind: String) throws {
+            guard let id = spUInt32(entry["id"]), let publicKey = spBase64(entry["public"]),
+                  let cipher = entry["cipher"] as? String, let salt = entry["salt"] as? String else {
+                throw SPError.malformedInput("\(kind) entry is missing a field")
+            }
+            guard publicKey.count == KeyLimits.publicKeyLength else {
+                throw SPError.malformedInput("\(kind) \(id): public key has unexpected length")
+            }
+            let timestamp = spInt64(entry["timestamp"]) ?? 0
+            guard timestamp >= 0 else { throw SPError.malformedInput("\(kind) \(id): negative timestamp") }
+            let privateKey = try PasswordCrypto.decrypt(cipherBase64: cipher, saltBase64: salt, password: password)
+            guard privateKey.count == KeyLimits.privateKeyLength else {
+                throw SPError.cryptoFailure("\(kind) \(id): recovered key has unexpected length")
+            }
+            guard KeyPair.privateKey(privateKey, matchesPublicKey: publicKey) else {
+                throw SPError.cryptoFailure("\(kind) \(id): recovered key does not belong to its public key")
+            }
+            self.id = id
+            self.publicKey = publicKey
+            self.privateKey = privateKey
+            self.timestamp = timestamp
+            self.signature = spBase64(entry["signature"])
+            self.active = spBool(entry["active"]) ?? false
         }
     }
 
-    private func storePreKey(_ key: [String: Any], password: String, manager: EncryptionManager, keyHelper: KeyHelper) throws {
-        guard let keyId = spUInt32(key["id"]), let publicKey = spBase64(key["public"]),
-              let cipher = key["cipher"] as? String, let salt = key["salt"] as? String else {
-            throw SPError.malformedInput("prekey entry")
-        }
-        let privateKey = try PasswordCrypto.decrypt(cipherBase64: cipher, saltBase64: salt, password: password)
-        let keyPair = try KeyPair(publicKey: publicKey, privateKey: privateKey)
-        guard let preKey = keyHelper.createPreKey(withKeyId: keyId, keyPair: keyPair), let data = preKey.serializedData() else {
-            throw SPError.cryptoFailure("prekey \(keyId) did not build")
+    private func store(preKey key: RestoredKey, manager: EncryptionManager, keyHelper: KeyHelper) throws {
+        let keyPair = try KeyPair(publicKey: key.publicKey, privateKey: key.privateKey)
+        guard let preKey = keyHelper.createPreKey(withKeyId: key.id, keyPair: keyPair), let data = preKey.serializedData() else {
+            throw SPError.cryptoFailure("prekey \(key.id) did not build")
         }
         guard manager.storage.storePreKey(data, preKeyId: preKey.preKeyId) else {
-            throw SPError.storage("prekey \(keyId) not stored")
+            throw SPError.storage("prekey \(key.id) not stored")
         }
     }
 
@@ -292,9 +353,9 @@ public class SP {
         }
         guard let manager = try? encryptionManager(), let keyHelper = manager.keyHelper() else { return 0 }
         var stored = 0
-        for key in preKeys {
+        for entry in preKeys {
             do {
-                try storePreKey(key, password: password, manager: manager, keyHelper: keyHelper)
+                try store(preKey: try RestoredKey(entry: entry, password: password, kind: "prekey"), manager: manager, keyHelper: keyHelper)
                 stored += 1
             } catch {
                 spLog("decryptPreKeys: \(error)")
@@ -452,6 +513,8 @@ public class SP {
         do {
             let manager = try encryptionManager()
             let senderKeyName = SenderKeyName(groupId: stickId, address: address(userId))
+            SP.chainLock.lock()
+            defer { SP.chainLock.unlock() }
             let distributionMessage = try GroupSessionBuilder(context: manager.signalContext).createSession(with: senderKeyName)
             db.newConnection().readWrite { transaction in
                 transaction.setObject(distributionMessage.serializedData().base64EncodedString(), forKey: stickId, inCollection: SPCollection.stickyKey)
@@ -550,6 +613,8 @@ public class SP {
             let manager = try encryptionManager()
             let senderKeyName = SenderKeyName(groupId: stickId, address: address(userId))
             let groupCipher = GroupCipher(senderKeyName: senderKeyName, context: manager.signalContext)
+            SP.chainLock.lock()
+            defer { SP.chainLock.unlock() }
             let cipher = try groupCipher.encryptData(Data(text.utf8), isSticky: isSticky)
             return cipher.data.base64EncodedString()
         } catch {
@@ -663,6 +728,7 @@ public class SP {
             let senderKeyName = SenderKeyName(groupId: stickId, address: address(userId))
             guard let senderKeyData = manager.storage.loadSenderKey(for: senderKeyName) else { return nil }
             let senderKey = try SenderKeyRecord(data: senderKeyData, context: manager.signalContext)
+            guard !senderKey.isEmpty() else { return nil }
             return senderKey.getChainStep()
         } catch {
             spLog("getChainStep: \(error)")
@@ -680,6 +746,8 @@ public class SP {
     public func ratchetChain(userId: String, stickId: String, steps: Int32) {
         guard let manager = try? encryptionManager() else { return }
         let senderKeyName = SenderKeyName(groupId: stickId, address: address(userId))
+        SP.chainLock.lock()
+        defer { SP.chainLock.unlock() }
         GroupCipher(senderKeyName: senderKeyName, context: manager.signalContext).ratchetChain(steps)
     }
 
@@ -708,6 +776,10 @@ public class SP {
         do {
             let manager = try encryptionManager()
             let senderKeyName = SenderKeyName(groupId: stickId, address: address(userId))
+            // Held from the read of the local chain to its replacement, so an encryption on another thread cannot
+            // advance the chain between the decision and the write that would undo it.
+            SP.chainLock.lock()
+            defer { SP.chainLock.unlock() }
 
             // Decided before the decrypt below, which swaps the identity key and costs a pairwise decryption.
             if let localData = manager.storage.loadSenderKey(for: senderKeyName),
@@ -756,16 +828,20 @@ public class SP {
     public func decryptStickKey(senderId: String, cipher: String, identityKeyId: Int) -> String? {
         let activeIdentityKeyId = defaults.integer(forKey: SPDefaultsKey.activeIdentityKeyId)
         let swapped = activeIdentityKeyId != identityKeyId
+        guard let requestedId = UInt32(exactly: identityKeyId), let activeId = UInt32(exactly: activeIdentityKeyId) else {
+            spLog("decryptStickKey: identity key id out of range")
+            return nil
+        }
         if swapped {
-            guard identityKeyId >= 0, swapIdentityKey(keyId: UInt32(identityKeyId)) else {
+            guard swapIdentityKey(keyId: requestedId) else {
                 spLog("decryptStickKey: identity key \(identityKeyId) is not stored")
                 return nil
             }
         }
         defer {
             // The swap must not outlive this call, whatever the decryption does.
-            if swapped, activeIdentityKeyId >= 0 {
-                swapIdentityKey(keyId: UInt32(activeIdentityKeyId))
+            if swapped {
+                swapIdentityKey(keyId: activeId)
             }
         }
         return decryptTextPairwise(senderId: senderId, isStickyKey: true, cipher: cipher)
@@ -806,7 +882,7 @@ public class SP {
      */
     public func refreshIdentityKey(identityKeyAge: UInt64) -> [String: Any]? {
         let activeTimestamp = Int64(defaults.integer(forKey: SPDefaultsKey.activeIdentityKeyTimestamp))
-        guard Date().timestamp - activeTimestamp > Int64(clamping: identityKeyAge) else { return nil }
+        guard activeTimestamp >= 0, Date().timestamp - activeTimestamp > Int64(clamping: identityKeyAge) else { return nil }
         guard let password = storedPassword() else {
             spLog("refreshIdentityKey: no stored password")
             return nil
@@ -842,7 +918,7 @@ public class SP {
      */
     public func refreshSignedPreKey(signedPreKeyAge: Int) -> [String: Any]? {
         let activeTimestamp = Int64(defaults.integer(forKey: SPDefaultsKey.activeSignedPreKeyTimestamp))
-        guard Date().timestamp - activeTimestamp > Int64(signedPreKeyAge) else { return nil }
+        guard activeTimestamp >= 0, Date().timestamp - activeTimestamp > Int64(signedPreKeyAge) else { return nil }
         guard let password = storedPassword() else {
             spLog("refreshSignedPreKey: no stored password")
             return nil
@@ -950,8 +1026,9 @@ public class SP {
      */
     public func reEncryptKeys(bundle: [String: Any], currentPassword: String, newPassword: String,
                               progressEvent: (([String: Any]) -> Void)?) throws -> [String: Any] {
-        return try KeyBundleReencryption.reencrypt(bundle: bundle, currentPassword: currentPassword,
-                                                   newPassword: newPassword, progress: progressEvent)
+        return try KeyBundleReencryption.reencrypt(bundle: bundle, currentPassword: currentPassword, newPassword: newPassword,
+                                                   keyMatches: { KeyPair.privateKey($0, matchesPublicKey: $1) },
+                                                   progress: progressEvent)
     }
 
     /****************************** END OF USER KEYS METHODS ******************************/
@@ -1135,17 +1212,34 @@ public class SP {
     public func recoverPassword(userId: String) -> String? {
         let key = passwordKey(userId)
         if let stored = try? passwordKeychain().string(forKey: key) {
+            migratePasswordItemIfNeeded(password: stored, key: key)
             return stored
         }
         guard let legacy = try? passwordKeychain(synchronizable: false).string(forKey: key) else {
             return nil
         }
+        // Copy the pre-synchronisation item over, and remove it only once the protected item is in place.
         do {
             try passwordKeychain().set(legacy, forKey: key)
+            try? passwordKeychain(synchronizable: false).deleteItem(forKey: key)
         } catch {
             spLog("recoverPassword: legacy password not copied: \(error)")
         }
         return legacy
+    }
+
+    /// A device that upgrades while logged in never runs initialize or reInitialize, so its password item keeps
+    /// the accessibility class it was written with. Moved to the current class once, on the first read.
+    private func migratePasswordItemIfNeeded(password: String, key: String) {
+        let marker = SPDefaultsKey.passwordItemAccessibility
+        if defaults.string(forKey: marker) == PasswordItem.accessibilityMarker { return }
+        let status = PasswordItem.update(service: service, accessGroup: accessGroup, account: key,
+                                         data: Data(password.utf8), accessibility: PasswordItem.accessibility)
+        if status == errSecSuccess {
+            defaults.set(PasswordItem.accessibilityMarker, forKey: marker)
+        } else {
+            spLog("password item accessibility not migrated: \(status)")
+        }
     }
 
     /**
@@ -1180,6 +1274,30 @@ public class SP {
 
     /****************************** END OF UTILITY METHODS ******************************/
 
+}
+
+/// Direct Security calls for the one thing SimpleKeychain does not offer: updating an existing item's value and
+/// accessibility class in one step. The query matches the item SimpleKeychain writes (generic password, service,
+/// account, access group, synchronisable).
+enum PasswordItem {
+    static let accessibility: CFString = kSecAttrAccessibleWhenUnlocked
+    /// Written to the defaults once the stored item carries `accessibility`; bump when the class changes.
+    static let accessibilityMarker = "whenUnlocked"
+
+    static func update(service: String, accessGroup: String, account: String, data: Data, accessibility: CFString) -> OSStatus {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessGroup as String: accessGroup,
+            kSecAttrSynchronizable as String: kCFBooleanTrue as Any,
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: accessibility,
+        ]
+        return SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+    }
 }
 
 /****************************** START OF EXTENSIONS ******************************/

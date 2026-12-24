@@ -56,9 +56,11 @@ enum SPDefaultsKey {
     static let activeIdentityKeyTimestamp  = "activeIdentityKeyTimestamp"
     static let activeSignedPreKeyId        = "activeSignedPreKeyId"
     static let activeSignedPreKeyTimestamp = "activeSignedPreKeyTimestamp"
+    /// Which accessibility class the password Keychain item was last written with; see PasswordItem.
+    static let passwordItemAccessibility  = "stickProtocolPasswordItemAccessibility"
 
     static let all = [userId, localId, activeIdentityKeyId, activeIdentityKeyTimestamp,
-                      activeSignedPreKeyId, activeSignedPreKeyTimestamp]
+                      activeSignedPreKeyId, activeSignedPreKeyTimestamp, passwordItemAccessibility]
 }
 
 // MARK: - Value coercion for dictionaries that crossed a bridge
@@ -179,13 +181,40 @@ enum PasswordCrypto {
         let key = try deriveKey(password: password, salt: salt)
         let iv  = [UInt8](combined.prefix(ivLength))
         let ciphertext = [UInt8](combined.dropFirst(ivLength))
+        let padded: [UInt8]
         do {
-            let aes = try AES(key: key, blockMode: CBC(iv: iv), padding: .pkcs7)
-            return Data(try aes.decrypt(ciphertext))
+            // CryptoSwift strips PKCS#7 padding without checking it, so the padding is removed here and checked:
+            // that catches a corrupted ciphertext and most wrong passwords (255 of 256), which is all an
+            // unauthenticated format allows. Callers compare the key with its public half for the rest.
+            let aes = try AES(key: key, blockMode: CBC(iv: iv), padding: .noPadding)
+            padded = try aes.decrypt(ciphertext)
         } catch {
             throw SPError.cryptoFailure("aes decrypt: \(error)")
         }
+        return try removePKCS7Padding(padded)
     }
+
+    /// Strips PKCS#7 padding, refusing a block whose padding is not 1 to 16 copies of the pad length.
+    static func removePKCS7Padding(_ bytes: [UInt8]) throws -> Data {
+        guard let last = bytes.last, last >= 1, last <= 16, bytes.count >= Int(last) else {
+            throw SPError.cryptoFailure("invalid padding")
+        }
+        let padLength = Int(last)
+        guard bytes.suffix(padLength).allSatisfy({ $0 == last }) else {
+            throw SPError.cryptoFailure("invalid padding")
+        }
+        return Data(bytes.dropLast(padLength))
+    }
+}
+
+/// Sizes and limits of the keys the server stores for an account.
+enum KeyLimits {
+    /// A Curve25519 private scalar.
+    static let privateKeyLength = 32
+    /// A serialized public key: the type byte and 32 bytes.
+    static let publicKeyLength = 33
+    /// Identity-key ids are incremented on rotation; the last value is kept unused so the increment cannot wrap.
+    static let maxIdentityKeyId = UInt32.max - 1
 }
 
 // MARK: - Concatenated secrets
@@ -245,7 +274,11 @@ enum ChainSync {
 enum KeyBundleReencryption {
     static let groups = ["preKeys", "signedPreKeys", "identityKeys"]
 
+    /// `keyMatches` decides whether a recovered private key belongs to a serialized public key; it is supplied by
+    /// the layer that has libsignal. When an entry carries its `public` key and the check fails, nothing is returned:
+    /// a damaged entry that still decrypts must not replace a usable backup.
     static func reencrypt(bundle: [String: Any], currentPassword: String, newPassword: String,
+                          keyMatches: ((Data, Data) -> Bool)? = nil,
                           progress: (([String: Any]) -> Void)?) throws -> [String: Any] {
         var entries = [String: [[String: Any]]]()
         var total = 0
@@ -266,6 +299,14 @@ enum KeyBundleReencryption {
                     throw SPError.malformedInput("bundle.\(group) entry is missing id, cipher or salt")
                 }
                 let plaintext = try PasswordCrypto.decrypt(cipherBase64: cipher, saltBase64: salt, password: currentPassword)
+                guard plaintext.count == KeyLimits.privateKeyLength else {
+                    throw SPError.cryptoFailure("bundle.\(group) \(id): recovered key has unexpected length")
+                }
+                if let keyMatches = keyMatches, let publicKey = spBase64(entry["public"]) {
+                    guard keyMatches(plaintext, publicKey) else {
+                        throw SPError.cryptoFailure("bundle.\(group) \(id): recovered key does not belong to its public key")
+                    }
+                }
                 let encrypted = try PasswordCrypto.encrypt(plaintext, password: newPassword)
                 out.append(["id": id, "cipher": encrypted.cipher, "salt": encrypted.salt])
                 done += 1

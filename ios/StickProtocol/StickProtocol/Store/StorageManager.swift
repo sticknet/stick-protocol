@@ -34,6 +34,11 @@ open class StorageManager: NSObject {
         }
 
         let activeIKId = UInt32(clamping: defaults.integer(forKey: SPDefaultsKey.activeIdentityKeyId))
+        // reInitialize refuses ids above KeyLimits.maxIdentityKeyId, so the increment cannot wrap onto id 0 and
+        // overwrite the account's first key; the check here is the backstop for a corrupted defaults value.
+        guard activeIKId <= KeyLimits.maxIdentityKeyId else {
+            preconditionFailure("identity key ids exhausted")
+        }
         let currentTime = Date().timestamp
         if let spIdentityKey = SPIdentityKey(keyId: activeIKId + 1, timestamp: currentTime, identityKeyPair: spIdentity.identityKeyPair) {
             self.databaseConnection.readWrite { (transaction) in
@@ -358,6 +363,12 @@ extension StorageManager: SignalStore {
         }
         let legacyKey = SPSenderKey.uniqueKey(forKeyId: senderKeyName.hashCode())
         self.databaseConnection.readWrite { (transaction) in
+            // Another connection may have written or migrated the named record since the read above; the record
+            // under its name always wins over a legacy row.
+            if let current = SPSenderKey.fetchObject(withUniqueID: nameKey, transaction: transaction)?.keyData {
+                senderKeyData = current
+                return
+            }
             guard let legacy = SPSenderKey.fetchObject(withUniqueID: legacyKey, transaction: transaction),
                   let keyData = legacy.keyData else {
                 return

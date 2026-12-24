@@ -14,6 +14,8 @@ Pod::Spec.new do |spec|
   spec.author       = { "Omar Basem" => "founder@sticknet.org" }
 
   spec.ios.deployment_target = "15.0"
+  # The module keeps the name the prebuilt framework had, so `import StickProtocol` keeps compiling.
+  spec.module_name  = "StickProtocol"
 
   # Built from the repository at the matching tag. Until 1.3.0 the podspec fetched a prebuilt framework from a
   # file-sharing link, which nothing tied to a commit of this repository.
@@ -33,7 +35,8 @@ Pod::Spec.new do |spec|
   spec.dependency 'SignalArgon2'
   spec.dependency 'SQLCipher', '>= 4.0.1'
   spec.dependency 'Mantle'
-  # YapDatabase is the signal-release fork from git, which a podspec cannot name as a dependency; the consuming
-  # Podfile declares it, as ios_installation.md shows.
+  # The dependency edge is what gives this target YapDatabase's module map. The fork it resolves to is chosen by
+  # the consuming Podfile, which declares the signal-release branch from git, as ios_installation.md shows.
+  spec.dependency 'YapDatabase/SQLCipher'
 
 end

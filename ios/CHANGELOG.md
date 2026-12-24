@@ -60,6 +60,22 @@ Changed
 - The podspec builds from the repository at tag `ios-<version>` instead of fetching a zip
   from a file-sharing link, and the Xcode project generates its Info.plist files, which were
   never committed, so the library target builds from a fresh clone (I9).
+- Review follow-ups: `reInitialize` decrypts and checks the whole bundle before it writes or
+  publishes anything (each private key must be 32 bytes and belong to its public key, exactly one
+  identity key and one signed prekey active, no negative timestamps), so a wrong password or a
+  malformed bundle changes nothing on the device, and a storage failure on a fresh device leaves
+  it logged out; the same key checks apply to `decryptPreKeys` and to the bundle re-encryption,
+  through `KeyPair.privateKey(_:matchesPublicKey:)`. PKCS#7 padding is checked on decryption
+  (CryptoSwift strips it unchecked). The password item is updated in place, value and
+  accessibility together, migrated once on the first read for a device that upgrades while
+  logged in, and the pre-synchronisation copy is removed only after the protected item exists;
+  a Keychain write failure fails the initialisation. Every operation on the account's own
+  sender-key chains runs under one lock. `getChainStep` returns nil for an empty record;
+  `decryptStickKey` checks both ids fit `UInt32`; identity-key ids stop one short of `UInt32.max`;
+  the by-hash sender-key migration re-checks the named record inside its write transaction; a
+  bad private key and a tampered file are reported through errors, never asserted. The podspec
+  names the module `StickProtocol` and depends on `YapDatabase/SQLCipher`; the guide installs it
+  by `:podspec` URL, since the file is not at the repository root.
 - The library builds for iOS 15 and later (its dependencies no longer build for less, and
   neither does current Xcode).
 - The `DatabaseSetup` sample is now Swift and opens the database through

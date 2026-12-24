@@ -156,4 +156,49 @@ final class StickProtocolCoreTests: XCTestCase {
         XCTAssertNil(spBase64("***"))
         XCTAssertNil(spBase64(3))
     }
+
+    // MARK: Padding and key checks added after review
+
+    func testInvalidPaddingIsRefusedInsteadOfReturningGarbage() throws {
+        XCTAssertEqual(try PasswordCrypto.removePKCS7Padding([1, 2, 3] + [UInt8](repeating: 13, count: 13)), Data([1, 2, 3]))
+        XCTAssertEqual(try PasswordCrypto.removePKCS7Padding([UInt8](repeating: 16, count: 16)), Data())
+        for bad: [UInt8] in [[], [0], [UInt8](repeating: 17, count: 17), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 3, 3],
+                            [UInt8](repeating: 9, count: 8), [1, 2, 3] + [UInt8](repeating: 13, count: 12) + [12]] {
+            XCTAssertThrowsError(try PasswordCrypto.removePKCS7Padding(bad), "accepted \(bad)") { error in
+                guard case SPError.cryptoFailure = error else { return XCTFail("wrong error \(error)") }
+            }
+        }
+    }
+
+    func testWrongPasswordIsDetectedByThePaddingAlmostAlways() throws {
+        // Without authentication the format cannot promise detection; PKCS#7 checking gives 255 in 256. Over 40
+        // attempts, at least 35 must fail (the chance of fewer is below one in ten thousand).
+        let key = randomData(32)
+        var refused = 0
+        for i in 0..<40 {
+            let encrypted = try PasswordCrypto.encrypt(key, password: "right")
+            if (try? PasswordCrypto.decrypt(cipherBase64: encrypted.cipher, saltBase64: encrypted.salt, password: "wrong\(i)")) == nil {
+                refused += 1
+            }
+        }
+        XCTAssertGreaterThanOrEqual(refused, 35)
+    }
+
+    func testBundleReencryptionChecksKeyLengthAndOwnership() throws {
+        let key = randomData(32)
+        let entryWithPublic: [String: Any] = {
+            let encrypted = try! PasswordCrypto.encrypt(key, password: "pw")
+            return ["id": 1, "cipher": encrypted.cipher, "salt": encrypted.salt, "public": randomData(33).base64EncodedString()]
+        }()
+        let bundle: [String: Any] = ["preKeys": [entryWithPublic], "signedPreKeys": [], "identityKeys": []]
+
+        // The ownership check is supplied by the caller; a refusing check blocks the entry, an accepting one passes it.
+        XCTAssertThrowsError(try KeyBundleReencryption.reencrypt(bundle: bundle, currentPassword: "pw", newPassword: "new", keyMatches: { _, _ in false }, progress: nil))
+        XCTAssertNoThrow(try KeyBundleReencryption.reencrypt(bundle: bundle, currentPassword: "pw", newPassword: "new", keyMatches: { _, _ in true }, progress: nil))
+
+        // A key that is not a 32-byte scalar is refused whatever the check says.
+        let shortKey = try PasswordCrypto.encrypt(randomData(16), password: "pw")
+        let shortBundle: [String: Any] = ["preKeys": [["id": 2, "cipher": shortKey.cipher, "salt": shortKey.salt]], "signedPreKeys": [], "identityKeys": []]
+        XCTAssertThrowsError(try KeyBundleReencryption.reencrypt(bundle: shortBundle, currentPassword: "pw", newPassword: "new", keyMatches: { _, _ in true }, progress: nil))
+    }
 }
