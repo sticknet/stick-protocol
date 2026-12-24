@@ -1,8 +1,7 @@
 Pod::Spec.new do |spec|
 
-
   spec.name         = "StickProtocolLib"
-  spec.version      = "1.2.6"
+  spec.version      = "1.3.0"
   spec.summary      = "End-to-End Encryption Protocol Tailored For Social Network Platforms"
   spec.swift_version = "5.0"
 
@@ -11,27 +10,30 @@ Pod::Spec.new do |spec|
                    DESC
 
   spec.homepage     = "https://github.com/sticknet/stick-protocol"
-
-
-  spec.license      = { :type => "GPLv3", :text => "Copyright © 2018-2023 Sticknet"}
-
-
-  spec.author             = { "Omar Basem" => "founder@sticknet.org" }
-
+  spec.license      = { :type => "GPLv3", :text => "Copyright © 2018-2026 Sticknet"}
+  spec.author       = { "Omar Basem" => "founder@sticknet.org" }
 
   spec.ios.deployment_target = "15.0"
-  spec.ios.vendored_frameworks = "StickProtocol.framework"
 
+  # Built from the repository at the matching tag. Until 1.3.0 the podspec fetched a prebuilt framework from a
+  # file-sharing link, which nothing tied to a commit of this repository.
+  spec.source       = { :git => "https://github.com/sticknet/stick-protocol.git", :tag => "ios-#{spec.version}" }
+  spec.source_files = "ios/StickProtocol/StickProtocol/**/*.{h,m,swift}"
+  spec.public_header_files = "ios/StickProtocol/StickProtocol/**/*.h"
+  spec.private_header_files = "ios/StickProtocol/StickProtocol/**/*_Internal.h"
+  spec.requires_arc = true
 
-  spec.source       = { :http => "https://dl.dropboxusercontent.com/s/c6xiws1ans9u8v7/StickProtocol.zip?dl=0" }
-
+  # The prebuilt libsignal framework has no arm64 simulator slice.
   spec.pod_target_xcconfig = { 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'arm64' }
   spec.user_target_xcconfig = { 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'arm64' }
 
+  spec.dependency 'StickySignalProtocolC', '~> 1.0.2'
+  spec.dependency 'SimpleKeychain', '~> 1.1'
   spec.dependency 'CryptoSwift'
   spec.dependency 'SignalArgon2'
-  spec.dependency 'StickySignalProtocolC', '~> 1.0.0'
-
-
+  spec.dependency 'SQLCipher', '>= 4.0.1'
+  spec.dependency 'Mantle'
+  # YapDatabase is the signal-release fork from git, which a podspec cannot name as a dependency; the consuming
+  # Podfile declares it, as ios_installation.md shows.
 
 end

@@ -8,11 +8,11 @@ abstract_target 'Shared' do
   pod 'SQLCipher', ">= 4.0.1", :modular_headers => true
   pod 'YapDatabase/SQLCipher', :git => 'https://github.com/signalapp/YapDatabase.git', branch: 'signal-release', :modular_headers => true
   pod 'Mantle', :modular_headers => true
+  pod 'SignalArgon2'
+  pod 'CryptoSwift'
 
   target 'StickProtocol' do
     pod 'StickySignalProtocolC', '1.0.2'
-    pod 'SignalArgon2'
-    pod 'CryptoSwift'
 
     target 'StickProtocolTests' do
       # Pods for testing
