@@ -3,7 +3,7 @@
 ## 1.3.1
 
 Server-side part of the fixes that followed the external security audit (revision 1.2): the
-low-severity findings S7 to S11, the retention command announced in 1.3.0, and bulk forms of the
+low-severity findings S8 to S11, the retention command announced in 1.3.0, and bulk forms of the
 authorisation rule.
 
 Added
@@ -12,7 +12,9 @@ Added
   that were used more than the grace period ago. PreKeys referenced by an Encryption- or
   DecryptionSenderKey are never deleted: their private part re-establishes the sticky session on
   a new device. PreKeys marked used before 1.3.0 have no `used_at`; the first applying run stamps
-  them. Without `--apply` the command only reports.
+  them. Without `--apply` the command only reports. Deletion runs in locked batches that re-check
+  for references, so an upload racing the run is never cascaded away. A negative grace period is
+  refused.
 - `StickProtocol.is_authorized_for_many(user, member_ids, stick_id=None)`: the subset of
   `member_ids` the user may fetch key material for, in a bounded number of queries, and
   `StickProtocol.session_member_ids(stick_id)`: the participants of a session. `is_authorized_for`
@@ -21,9 +23,12 @@ Added
   healing a state with more than one active key by keeping the newest.
 
 Changed
-- `update_active_ik` and `update_active_spk` run in one transaction, deactivate the old key before
-  writing the new one, and treat an upload that repeats an existing key_id as an update, so a
-  client retry cannot leave two active keys (S9).
+- `update_active_ik` and `update_active_spk` run in one transaction under the user's row lock,
+  deactivate the old key before writing the new one, and treat an upload that repeats an existing
+  key_id with the same public key as a retry that changes nothing (also when a newer key has been
+  installed since), so concurrent uploads and client retries cannot leave two active keys or
+  reinstate an old one (S9). A repeated key_id with a different public key raises
+  `KeyIdConflict`; the integrating server should answer with a conflict status.
 - `get_active_stick_id` returns `{'exists': False}` when the user has no sticky session for the
   party, instead of raising IndexError (S10). The integrating server should answer not-found.
 - `verify_password_and_get_keys` saves the one-time id it assigns to a known device; before, the
