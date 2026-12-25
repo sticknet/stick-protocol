@@ -3,7 +3,10 @@
 #   This source code is licensed under the GPLv3 license found in the
 #   LICENSE file in the root directory of this source tree.
 
-import uuid, hashlib
+import base64
+import binascii
+import hashlib
+import uuid
 from datetime import timedelta
 
 from django.db import transaction
@@ -15,6 +18,47 @@ from .models import IdentityKey, SignedPreKey, PreKey, EncryptionSenderKey, Decr
 #
 # @author Omar Basem
 #
+
+# Formats of a stored private-key cipher, as the clients produce them (see KEY_BACKUP.md next to this package).
+#   v1: base64 of IV(16) ∥ AES-256-CBC with PKCS#7 of the 32-byte private key: 64 bytes. The key is Argon2id over the
+#       row's own `salt`. No authentication tag.
+#   v2: base64 of 0x02 ∥ parameter set(1) ∥ nonce(12) ∥ AES-256-GCM ciphertext(32) ∥ tag(16): 62 bytes. The key comes
+#       from one Argon2id run over the account's backup salt, carried in the `salt` field of every v2 row, with the
+#       slot (user, key type, key id) bound in the associated data.
+# The server stores both and tells them apart by length and marker; it never holds the password, so it cannot read
+# either. A v1 cipher is always exactly 64 bytes and a v2 cipher exactly 62, so the two cannot be confused.
+KEY_CIPHER_V1_LENGTH = 64
+KEY_CIPHER_V2_LENGTH = 62
+KEY_CIPHER_V2_MARKER = 0x02
+KEY_SALT_LENGTH = 32
+
+
+def _b64(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+
+
+def key_cipher_version(cipher):
+    """1 or 2 for a private-key cipher in one of the two formats above, None for anything else."""
+    raw = _b64(cipher)
+    if raw is None:
+        return None
+    if len(raw) == KEY_CIPHER_V1_LENGTH:
+        return 1
+    if len(raw) == KEY_CIPHER_V2_LENGTH and raw[0] == KEY_CIPHER_V2_MARKER:
+        return 2
+    return None
+
+
+def is_key_salt(salt):
+    """Whether `salt` is base64 of the 32 bytes both formats use."""
+    raw = _b64(salt)
+    return raw is not None and len(raw) == KEY_SALT_LENGTH
+
 
 class KeyIdConflict(Exception):
     """
@@ -761,6 +805,8 @@ class StickProtocol():
         else:
             return {'verify': False}
 
+    KEY_GROUPS = (('pre_keys', PreKey), ('signed_pre_keys', SignedPreKey), ('identity_keys', IdentityKey))
+
     def process_reencrypted_keys(self, data, user):
         """
         A method to process reencrypted keys for when changing the user's password.
@@ -778,30 +824,119 @@ class StickProtocol():
         application data) before this method has returned success, and should run the whole password change in the
         same transaction. Failed checks count towards the same attempt limit as `verify_password_and_get_keys`.
 
+        The ciphers may be in either format: a client on backup format v2 re-encrypts under the new password in
+        v2, an older client in v1. The completeness check and the writes happen under the user's row lock, so a key
+        another device uploads meanwhile is either covered or makes the change fail, never left behind.
+
         Returns `{'success': True}` or `{'success': False, 'reason': <'wrong_password' | 'incomplete'>}`.
         """
         if not user.check_password(data['current_pass']):
             return {'success': False, 'reason': 'wrong_password'}
-        submitted = {}
-        for name, model in (('pre_keys', PreKey), ('signed_pre_keys', SignedPreKey), ('identity_keys', IdentityKey)):
-            by_id = {}
-            for key in data.get(name, []):
-                try:
-                    by_id[int(key['id'])] = key
-                except (KeyError, TypeError, ValueError):
-                    return {'success': False, 'reason': 'incomplete'}
-            stored_ids = set(model.objects.filter(user=user).values_list('key_id', flat=True))
-            if not stored_ids.issubset(by_id.keys()):
-                return {'success': False, 'reason': 'incomplete'}
-            submitted[model] = by_id
+        submitted, reason = self._submitted_key_ciphers(data)
+        if reason:
+            return {'success': False, 'reason': reason}
         with transaction.atomic():
-            for model, by_id in submitted.items():
-                for record in model.objects.filter(user=user):
-                    key = by_id[record.key_id]
-                    record.cipher = key['cipher']
-                    record.salt = key['salt']
-                    record.save(update_fields=['cipher', 'salt'])
+            self._lock_user(user)
+            reason = self._write_key_ciphers(user, submitted)
+            if reason:
+                return {'success': False, 'reason': reason}
             user.password_salt = data['new_salt']
             user.set_password(data['new_pass'])
             user.save()
         return {'success': True}
+
+    def upgrade_key_ciphers(self, data, user):
+        """
+        Moves every stored private key of the user to backup format v2 under the current password.
+
+        A client that logs in and finds rows in format v1 derives the account's backup key, re-encrypts the full
+        set the login returned and submits it here: `current_pass` (the login password hash) and `pre_keys`,
+        `signed_pre_keys`, `identity_keys`, each entry with `id`, `cipher` and `salt`. Every cipher must be v2 and
+        every entry must carry the same 32-byte salt, the account's backup salt. The password, its hash and its
+        salt are untouched, and no device is logged out; this is not a password change.
+
+        Like `process_reencrypted_keys`, the submission must cover every stored key, the current password is checked
+        first, and everything is written in one transaction under the user's row lock or nothing is. A second
+        device upgrading concurrently simply writes a complete set of its own; the last one wins, and each row
+        stays decryptable on its own because it carries its salt.
+
+        Returns `{'success': True}` or `{'success': False, 'reason': <'wrong_password' | 'incomplete' |
+        'wrong_format' | 'salt_mismatch'>}`. `wrong_format` is a cipher that is not v2 or a salt that is not 32
+        bytes; `salt_mismatch` is more than one salt in the submission.
+        """
+        if not user.check_password(data['current_pass']):
+            return {'success': False, 'reason': 'wrong_password'}
+        submitted, reason = self._submitted_key_ciphers(data, require_version=2)
+        if reason:
+            return {'success': False, 'reason': reason}
+        with transaction.atomic():
+            self._lock_user(user)
+            reason = self._write_key_ciphers(user, submitted)
+        if reason:
+            return {'success': False, 'reason': reason}
+        return {'success': True}
+
+    @classmethod
+    def _submitted_key_ciphers(cls, data, require_version=None):
+        """
+        Indexes the submitted ciphers by model and key id without touching the database. Returns
+        `(submitted, None)` or `(None, reason)`. With `require_version`, every cipher must be in that format and
+        every salt must be a 32-byte salt, all of them the same one.
+        """
+        submitted = {}
+        salts = set()
+        for name, model in cls.KEY_GROUPS:
+            by_id = {}
+            for key in data.get(name, None) or []:
+                try:
+                    key_id, cipher, salt = int(key['id']), key['cipher'], key['salt']
+                except (KeyError, TypeError, ValueError):
+                    return None, 'incomplete'
+                if require_version is not None:
+                    if key_cipher_version(cipher) != require_version or not is_key_salt(salt):
+                        return None, 'wrong_format'
+                    salts.add(salt)
+                by_id[key_id] = {'cipher': cipher, 'salt': salt}
+            submitted[model] = by_id
+        if len(salts) > 1:
+            return None, 'salt_mismatch'
+        return submitted, None
+
+    @classmethod
+    def _write_key_ciphers(cls, user, submitted):
+        """
+        To be called under the user's row lock. Refuses, writing nothing, unless every key the user has stored at
+        this moment is in `submitted`; then replaces cipher and salt of every row. Submitted ids the user does not
+        hold are ignored. Returns None or a reason.
+        """
+        rows = {model: list(model.objects.filter(user=user)) for _, model in cls.KEY_GROUPS}
+        for model, records in rows.items():
+            if any(record.key_id not in submitted[model] for record in records):
+                return 'incomplete'
+        for model, records in rows.items():
+            for record in records:
+                key = submitted[model][record.key_id]
+                record.cipher = key['cipher']
+                record.salt = key['salt']
+                record.save(update_fields=['cipher', 'salt'])
+        return None
+
+    @classmethod
+    def key_cipher_report(cls):
+        """
+        How many stored private-key ciphers are in each format, per key type, and how many accounts still hold a
+        v1 row. The signal for retiring the v1 reader on the clients: `{'pre_keys': {1: n, 2: n, None: n}, ...,
+        'accounts_with_v1': n}`. `None` counts rows in neither format, which should not exist.
+        """
+        report = {}
+        accounts_with_v1 = set()
+        for name, model in cls.KEY_GROUPS:
+            counts = {1: 0, 2: 0, None: 0}
+            for user_id, cipher in model.objects.values_list('user_id', 'cipher').iterator(chunk_size=2000):
+                version = key_cipher_version(cipher)
+                counts[version] += 1
+                if version == 1:
+                    accounts_with_v1.add(user_id)
+            report[name] = counts
+        report['accounts_with_v1'] = len(accounts_with_v1)
+        return report

@@ -1,0 +1,239 @@
+"""
+Backup format v2 on the server: telling the two cipher formats apart, moving an account to v2 under the current
+password, the password change accepting either format, and the report that says when the v1 reader can go.
+"""
+import base64
+import os
+
+from django.test import TestCase
+
+from stick_protocol.models import IdentityKey, PreKey, SignedPreKey
+from stick_protocol.stick_protocol import (KEY_CIPHER_V1_LENGTH, KEY_CIPHER_V2_LENGTH, KEY_CIPHER_V2_MARKER,
+                                           StickProtocol, is_key_salt, key_cipher_version)
+from tests.groups.models import Group
+from tests.users.models import Device, User
+
+PASSWORD = 'login-hash-fixture'
+
+
+def b64(raw):
+    return base64.b64encode(raw).decode()
+
+
+def v1_cipher(seed=0x11):
+    return b64(bytes([seed]) * KEY_CIPHER_V1_LENGTH)
+
+
+def v2_cipher(seed=0x22, parameter_set=0x01):
+    return b64(bytes([KEY_CIPHER_V2_MARKER, parameter_set]) + bytes([seed]) * (KEY_CIPHER_V2_LENGTH - 2))
+
+
+def salt(seed=0x33):
+    return b64(bytes([seed]) * 32)
+
+
+PUBLIC = b64(bytes([0x05]) + bytes(32))
+SIGNATURE = b64(bytes(64))
+
+
+def make_account(username='alice', pre_key_ids=(1, 2, 3)):
+    """A user with one identity key, one signed prekey and the given prekeys, all in v1."""
+    user = User.objects.create(username=username, finished_registration=True)
+    user.set_password(PASSWORD)
+    user.password_salt = salt(0x44)
+    user.save()
+    IdentityKey.objects.create(user=user, key_id=1, public=PUBLIC, cipher=v1_cipher(1), salt=salt(1), active=True, timestamp='1')
+    SignedPreKey.objects.create(user=user, key_id=1, public=PUBLIC, signature=SIGNATURE, cipher=v1_cipher(2), salt=salt(2),
+                                active=True, timestamp='1')
+    for key_id in pre_key_ids:
+        PreKey.objects.create(user=user, key_id=key_id, public=PUBLIC, cipher=v1_cipher(10 + key_id), salt=salt(10 + key_id))
+    return user
+
+
+def v2_submission(user, account_salt=None, **overrides):
+    """A complete v2 re-encryption of every key the user holds, under one salt."""
+    account_salt = account_salt or salt(0x55)
+    entries = lambda model: [{'id': key_id, 'cipher': v2_cipher(key_id % 200 + 1), 'salt': account_salt}
+                             for key_id in model.objects.filter(user=user).values_list('key_id', flat=True)]
+    data = {'current_pass': PASSWORD, 'pre_keys': entries(PreKey), 'signed_pre_keys': entries(SignedPreKey),
+            'identity_keys': entries(IdentityKey)}
+    data.update(overrides)
+    return data
+
+
+def stored(user):
+    return {(model.__name__, row.key_id): (row.cipher, row.salt)
+            for model in (IdentityKey, SignedPreKey, PreKey) for row in model.objects.filter(user=user)}
+
+
+class TestCipherFormats(TestCase):
+
+    def test_the_two_formats_are_told_apart_by_length_and_marker(self):
+        self.assertEqual(key_cipher_version(v1_cipher()), 1)
+        self.assertEqual(key_cipher_version(v2_cipher()), 2)
+        self.assertEqual(key_cipher_version(v2_cipher(parameter_set=0x02)), 2)
+        # The marker alone is not enough: a v1 cipher whose random IV starts with 0x02 is still 64 bytes.
+        self.assertEqual(key_cipher_version(b64(bytes([KEY_CIPHER_V2_MARKER]) + bytes(63))), 1)
+        # A v2-length blob without the marker, the pre-fix 61-byte shape, and junk are neither.
+        self.assertIsNone(key_cipher_version(b64(bytes([0x01]) + bytes(61))))
+        self.assertIsNone(key_cipher_version(b64(bytes(61))))
+        self.assertIsNone(key_cipher_version(b64(bytes(63))))
+        self.assertIsNone(key_cipher_version('not base64!'))
+        self.assertIsNone(key_cipher_version(None))
+        self.assertIsNone(key_cipher_version(42))
+
+    def test_a_salt_is_exactly_32_bytes_of_base64(self):
+        self.assertTrue(is_key_salt(salt()))
+        self.assertFalse(is_key_salt(b64(bytes(31))))
+        self.assertFalse(is_key_salt(b64(bytes(33))))
+        self.assertFalse(is_key_salt('x'))
+        self.assertFalse(is_key_salt(None))
+
+
+class TestUpgradeKeyCiphers(TestCase):
+
+    def setUp(self):
+        self.protocol = StickProtocol(User, Device, Group, session_life_cycle=100)
+        self.user = make_account()
+        self.before = stored(self.user)
+
+    def assertUnchanged(self):
+        self.assertEqual(stored(self.user), self.before)
+
+    def test_a_complete_v2_set_replaces_every_cipher_and_leaves_the_password_alone(self):
+        data = v2_submission(self.user)
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': True})
+        rows = stored(self.user)
+        self.assertEqual(len(rows), 5)
+        self.assertTrue(all(key_cipher_version(cipher) == 2 for cipher, _ in rows.values()))
+        self.assertEqual({row_salt for _, row_salt in rows.values()}, {salt(0x55)})
+        user = User.objects.get(pk=self.user.pk)
+        self.assertTrue(user.check_password(PASSWORD), 'the login password is not changed by an upgrade')
+        self.assertEqual(user.password_salt, salt(0x44), 'the login salt is not changed by an upgrade')
+        # The same submission again, as a retry, is accepted and changes nothing further.
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': True})
+        self.assertEqual(stored(self.user), rows)
+
+    def test_the_wrong_password_is_refused_before_anything_is_read(self):
+        data = v2_submission(self.user, current_pass='wrong')
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': False, 'reason': 'wrong_password'})
+        self.assertUnchanged()
+
+    def test_a_set_that_misses_a_stored_key_is_refused(self):
+        data = v2_submission(self.user)
+        data['pre_keys'] = data['pre_keys'][1:]
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': False, 'reason': 'incomplete'})
+        self.assertUnchanged()
+        for group in ('pre_keys', 'signed_pre_keys', 'identity_keys'):
+            partial = v2_submission(self.user)
+            del partial[group]
+            self.assertEqual(self.protocol.upgrade_key_ciphers(partial, self.user)['reason'], 'incomplete', group)
+        self.assertUnchanged()
+
+    def test_a_key_stored_after_the_client_fetched_its_bundle_makes_the_upgrade_incomplete(self):
+        data = v2_submission(self.user)
+        PreKey.objects.create(user=self.user, key_id=99, public=PUBLIC, cipher=v1_cipher(99), salt=salt(99))
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': False, 'reason': 'incomplete'})
+        self.assertEqual(stored(self.user)[('PreKey', 1)], self.before[('PreKey', 1)])
+
+    def test_ids_the_server_does_not_hold_are_ignored(self):
+        data = v2_submission(self.user)
+        data['pre_keys'].append({'id': 1234, 'cipher': v2_cipher(), 'salt': salt(0x55)})
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': True})
+        self.assertFalse(PreKey.objects.filter(user=self.user, key_id=1234).exists())
+
+    def test_a_v1_cipher_or_a_bad_salt_in_the_submission_is_the_wrong_format(self):
+        data = v2_submission(self.user)
+        data['pre_keys'][0]['cipher'] = v1_cipher()
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': False, 'reason': 'wrong_format'})
+        data = v2_submission(self.user)
+        data['identity_keys'][0]['cipher'] = b64(bytes(61))
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user)['reason'], 'wrong_format')
+        data = v2_submission(self.user)
+        data['signed_pre_keys'][0]['salt'] = b64(bytes(16))
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user)['reason'], 'wrong_format')
+        self.assertUnchanged()
+
+    def test_two_salts_in_one_submission_are_a_mismatch(self):
+        data = v2_submission(self.user)
+        data['pre_keys'][-1]['salt'] = salt(0x66)
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': False, 'reason': 'salt_mismatch'})
+        self.assertUnchanged()
+
+    def test_malformed_entries_are_incomplete_not_errors(self):
+        for bad in ({'cipher': v2_cipher(), 'salt': salt()}, {'id': 'x', 'cipher': v2_cipher(), 'salt': salt()},
+                    {'id': 1}, 'not an object', None):
+            data = v2_submission(self.user)
+            data['pre_keys'][0] = bad
+            self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user)['reason'], 'incomplete', repr(bad))
+        data = v2_submission(self.user, pre_keys=None)
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user)['reason'], 'incomplete')
+        self.assertUnchanged()
+
+    def test_a_second_device_upgrading_later_wins_with_a_complete_set_of_its_own(self):
+        self.assertEqual(self.protocol.upgrade_key_ciphers(v2_submission(self.user, salt(0x55)), self.user), {'success': True})
+        self.assertEqual(self.protocol.upgrade_key_ciphers(v2_submission(self.user, salt(0x77)), self.user), {'success': True})
+        self.assertEqual({row_salt for _, row_salt in stored(self.user).values()}, {salt(0x77)})
+
+    def test_an_account_already_on_v2_keeps_working_through_the_login_bundle(self):
+        self.protocol.upgrade_key_ciphers(v2_submission(self.user), self.user)
+        # A refill from an older device adds a v1 row: the bundle carries both formats, each row self-describing.
+        PreKey.objects.create(user=self.user, key_id=50, public=PUBLIC, cipher=v1_cipher(50), salt=salt(50))
+        result = self.protocol.verify_password_and_get_keys({'password_hash': PASSWORD, 'device_id': 'd', 'device_name': 'n'}, self.user)
+        self.assertTrue(result['verify'])
+        versions = sorted(key_cipher_version(key['cipher']) for key in result['bundle']['pre_keys'])
+        self.assertEqual(versions, [1, 2, 2, 2])
+        self.assertEqual(key_cipher_version(result['bundle']['identity_keys'][0]['cipher']), 2)
+
+
+class TestPasswordChangeAcceptsBothFormats(TestCase):
+
+    def setUp(self):
+        self.protocol = StickProtocol(User, Device, Group, session_life_cycle=100)
+        self.user = make_account('bob')
+
+    def change(self, cipher_of, new_pass='new-hash'):
+        entries = lambda model: [{'id': key_id, 'cipher': cipher_of(key_id), 'salt': salt(0x88)}
+                                 for key_id in model.objects.filter(user=self.user).values_list('key_id', flat=True)]
+        data = {'current_pass': PASSWORD, 'new_pass': new_pass, 'new_salt': salt(0x99), 'pre_keys': entries(PreKey),
+                'signed_pre_keys': entries(SignedPreKey), 'identity_keys': entries(IdentityKey)}
+        return self.protocol.process_reencrypted_keys(data, self.user)
+
+    def test_v1_and_v2_sets_are_both_accepted_and_the_password_changes(self):
+        self.assertEqual(self.change(lambda key_id: v1_cipher(key_id)), {'success': True})
+        self.assertTrue(User.objects.get(pk=self.user.pk).check_password('new-hash'))
+        self.user = User.objects.get(pk=self.user.pk)
+        self.user.set_password(PASSWORD)
+        self.user.save()
+        self.assertEqual(self.change(lambda key_id: v2_cipher(key_id)), {'success': True})
+        self.assertTrue(all(key_cipher_version(cipher) == 2 for cipher, _ in stored(self.user).values()))
+        self.assertEqual(User.objects.get(pk=self.user.pk).password_salt, salt(0x99))
+
+    def test_the_completeness_check_counts_keys_stored_after_the_client_fetched_its_bundle(self):
+        before = stored(self.user)
+        data_entries = lambda model: [{'id': k, 'cipher': v1_cipher(k), 'salt': salt(k)}
+                                      for k in model.objects.filter(user=self.user).values_list('key_id', flat=True)]
+        data = {'current_pass': PASSWORD, 'new_pass': 'new-hash', 'new_salt': salt(0x99), 'pre_keys': data_entries(PreKey),
+                'signed_pre_keys': data_entries(SignedPreKey), 'identity_keys': data_entries(IdentityKey)}
+        SignedPreKey.objects.create(user=self.user, key_id=7, public=PUBLIC, signature=SIGNATURE, cipher=v1_cipher(7),
+                                    salt=salt(7), timestamp='7')
+        self.assertEqual(self.protocol.process_reencrypted_keys(data, self.user), {'success': False, 'reason': 'incomplete'})
+        self.assertEqual({k: v for k, v in stored(self.user).items() if k != ('SignedPreKey', 7)}, before)
+        self.assertTrue(User.objects.get(pk=self.user.pk).check_password(PASSWORD), 'nothing written on refusal')
+
+
+class TestKeyCipherReport(TestCase):
+
+    def test_counts_rows_per_format_and_accounts_still_on_v1(self):
+        protocol = StickProtocol(User, Device, Group, session_life_cycle=100)
+        alice = make_account('alice')
+        bob = make_account('bob', pre_key_ids=(1,))
+        protocol.upgrade_key_ciphers(v2_submission(bob), bob)
+        PreKey.objects.create(user=bob, key_id=9, public=PUBLIC, cipher=b64(bytes(40)), salt=salt(9))  # neither format
+        report = StickProtocol.key_cipher_report()
+        self.assertEqual(report['identity_keys'], {1: 1, 2: 1, None: 0})
+        self.assertEqual(report['signed_pre_keys'], {1: 1, 2: 1, None: 0})
+        self.assertEqual(report['pre_keys'], {1: 3, 2: 1, None: 1})
+        self.assertEqual(report['accounts_with_v1'], 1)
+        protocol.upgrade_key_ciphers(v2_submission(alice), alice)
+        self.assertEqual(StickProtocol.key_cipher_report()['accounts_with_v1'], 0)

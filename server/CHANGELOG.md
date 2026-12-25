@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.4.0 (unreleased)
+
+Server side of the fixes to the password-protected key backup that followed the external security audit
+(revision 1.2, findings X1 and X2; companion review R3 and R6). The backup format moves from one unauthenticated
+AES-CBC cipher per key under its own Argon2id derivation to one Argon2id derivation per account, AES-256-GCM per
+key with the slot bound in the associated data, and a verified restore. The server stores both formats; the
+contract clients implement is in `KEY_BACKUP.md`.
+
+Added
+- `StickProtocol.upgrade_key_ciphers(data, user)`: moves every stored private-key cipher of an account to format
+  v2 under the current password. Checks the password first, requires the submission to cover every stored key,
+  every cipher to be v2 and every salt to be the account's one 32-byte backup salt, and writes all rows in one
+  transaction under the user's row lock or none. The password, its hash and its salt are untouched and no device
+  is logged out. Reasons: `wrong_password`, `incomplete`, `wrong_format`, `salt_mismatch`.
+- `stick_protocol.stick_protocol.key_cipher_version(cipher)` (1, 2 or None) and `is_key_salt(salt)`, with the
+  format constants, so integrators validate uploads against the same definition the library uses.
+- `StickProtocol.key_cipher_report()` and the management command `key_cipher_report`: rows per format and
+  accounts still holding a v1 row, the signal for retiring the v1 reader.
+- `KEY_BACKUP.md`: the two formats, the derivation, the associated data, restore, upgrade and password change.
+- The library has its own test run: `python runtests.py` from `server/` against SQLite, with stub `users` and
+  `groups` apps standing in for the integrator's models. Tests are not shipped in the package.
+
+Changed
+- `process_reencrypted_keys` accepts the full set in either format (a client on v2 re-encrypts in v2), and its
+  completeness check now runs under the user's row lock together with the writes, so a key another device uploads
+  between the client's bundle fetch and the password change makes the change fail instead of raising (before, a
+  row created in that window was a `KeyError` in the write loop).
+- No schema change: a v2 cipher (62 bytes, 84 characters base64) fits the existing `cipher` column and the
+  backup salt the existing `salt` column.
+
 ## 1.3.1
 
 Server-side part of the fixes that followed the external security audit (revision 1.2): the
