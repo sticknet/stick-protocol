@@ -115,6 +115,14 @@ class InvalidSenderKeyUpload(ValueError):
     """
 
 
+class InvalidIdentityKeyChain(ValueError):
+    """
+    Raised by `update_active_ik` when the upload chains the new key wrongly: only one of `prev_key_id` and
+    `signature` given, `prev_key_id` naming a key the user does not hold, or the key itself. Nothing is written.
+    The integrating server should answer with a bad-request status.
+    """
+
+
 class KeyIdConflict(Exception):
     """
     Raised by `update_active_ik` / `update_active_spk` when the upload repeats a key_id the user already holds but
@@ -126,11 +134,22 @@ class KeyIdConflict(Exception):
 
 class StickProtocol():
 
-    def __init__(self, UserModel, DeviceModel, GroupModel, session_life_cycle):
+    IDENTITY_MODES = ('off', 'warn', 'enforce')
+
+    def __init__(self, UserModel, DeviceModel, GroupModel, session_life_cycle, identity_mode='warn'):
+        """
+        `identity_mode` is what the clients do when a contact's identity key changes without a valid chain from
+        the key they trust: `off` (accept silently, the behaviour before 1.4.0), `warn` (show the change, keep
+        sending) or `enforce` (refuse to send until the user accepts). The server does not act on it; it is served
+        to the clients in the login bundle so the integrator flips it with a setting and no app release.
+        """
+        if identity_mode not in self.IDENTITY_MODES:
+            raise ValueError('identity_mode must be one of %s' % (self.IDENTITY_MODES,))
         self.User = UserModel
         self.Device = DeviceModel
         self.Group = GroupModel
         self.session_life_cycle = session_life_cycle
+        self.identity_mode = identity_mode
 
     def process_pre_key_bundle(self, data, user):
         """
@@ -192,12 +211,13 @@ class StickProtocol():
         user_id = data['user_id']
         with transaction.atomic():
             user = self.User.objects.select_for_update().get(id=user_id)
-            identity_key, signed_pre_key, pre_key = self._bundle_keys(user)
+            identity_key, signed_pre_key, pre_key, chain = self._bundle_keys(user)
         if identity_key is None or signed_pre_key is None:
             raise IdentityKey.DoesNotExist('user %s has no active key material' % user_id)
         PKB = {
             'identity_key': identity_key.public,
             'identity_key_id': identity_key.key_id,
+            'identity_key_chain': chain,
             'user_id': user_id,
             'local_id': user.local_id,
             'signed_pre_key': signed_pre_key.public,
@@ -212,21 +232,63 @@ class StickProtocol():
 
     def _bundle_keys(self, user):
         """
-        The user's active identity key, active signed prekey and one unused PreKey (marked used). To be called with
-        the user's row locked (`select_for_update`) in the caller's transaction: rotations write under that lock, so
-        the identity key and the signed prekey come from one committed state. Read without it, a rotation committing
-        between the two reads handed out the old identity key with a signed prekey signed by the new one, which a
-        client checking the signature refuses. The lock also serialises the PreKey handout, so two concurrent
-        fetches cannot receive the same PreKey. Either active key is None when the user has none.
+        The user's active identity key, active signed prekey, one unused PreKey (marked used) and the identity key
+        chain ending at the active key. To be called with the user's row locked (`select_for_update`) in the
+        caller's transaction: rotations write under that lock, so the identity key, the signed prekey and the chain
+        come from one committed state. Read without it, a rotation committing between the reads handed out the old
+        identity key with a signed prekey signed by the new one, which a client checking the signature refuses. The
+        lock also serialises the PreKey handout, so two concurrent fetches cannot receive the same PreKey. Either
+        active key is None when the user has none.
         """
         identity_key = self.active_identity_key(user)
         signed_pre_key = self.active_signed_pre_key(user)
-        pre_key = None
+        pre_key, chain = None, []
         if identity_key is not None and signed_pre_key is not None:
             pre_key = PreKey.objects.filter(user=user, used=False).first()
             if pre_key:
                 self.__mark_pre_key_used(pre_key)
-        return identity_key, signed_pre_key, pre_key
+            chain = self.identity_key_chain(user, identity_key.key_id)
+        return identity_key, signed_pre_key, pre_key, chain
+
+    @staticmethod
+    def identity_key_chain(user, key_id):
+        """
+        The user's identity keys from the start of the chain to the key `key_id`, oldest first, each as
+        `{'id', 'public', 'prev_key_id', 'signature', 'timestamp'}`: every entry but the first is signed by the
+        entry before it (IDENTITY_CHAIN.md), and the first has no predecessor, either the registration key or a key
+        rotated before chaining existed. Walks `prev_key_id` links backwards from `key_id`; a link to a key the user
+        does not hold, or a loop, ends the walk there. Empty when the user does not hold `key_id`.
+        """
+        keys = {key['key_id']: key for key in IdentityKey.objects.filter(user=user)
+                .values('key_id', 'public', 'prev_key_id', 'signature', 'timestamp')}
+        chain, seen, current = [], set(), key_id
+        while current is not None and current in keys and current not in seen:
+            seen.add(current)
+            key = keys[current]
+            chain.append({'id': key['key_id'], 'public': key['public'], 'prev_key_id': key['prev_key_id'],
+                          'signature': key['signature'], 'timestamp': key['timestamp']})
+            current = key['prev_key_id']
+        chain.reverse()
+        return chain
+
+    def fetch_identity_key_chain(self, data):
+        """
+        The identity key chain of the user `data['user_id']`, for a receiver that meets an identity key it has not
+        seen (inside a prekey message, or in a bundle whose active key moved on) and wants to check that the key
+        descends from the one it trusts. With `data['key_id']` the chain ends at that key, otherwise at the active
+        one. Returns `{'user_id', 'active_id', 'chain'}`, with `chain` empty when the user holds no such key, or
+        `{'exists': False}` for an unknown user. The integrating server decides who may ask, as for bundles
+        (`is_authorized_for`); nothing here is secret, the keys are public.
+        """
+        user = self.User.objects.filter(id=data['user_id']).first()
+        if user is None:
+            return {'exists': False}
+        active = self.active_identity_key(user)
+        key_id = data.get('key_id')
+        if key_id is None:
+            key_id = active.key_id if active else None
+        return {'user_id': user.id, 'active_id': active.key_id if active else None,
+                'chain': self.identity_key_chain(user, key_id) if key_id is not None else []}
 
     def get_pre_key_bundles(self, current_user, users_id):
         """
@@ -252,13 +314,14 @@ class StickProtocol():
             for id in users_id:
                 # A user id that does not exist, or has no active key material yet, is left out of the result.
                 user = users.get(str(id))
-                identity_key, signed_pre_key, pre_key = self._bundle_keys(user) if user else (None, None, None)
+                identity_key, signed_pre_key, pre_key, chain = self._bundle_keys(user) if user else (None, None, None, [])
                 if user is None or identity_key is None or signed_pre_key is None:
                     to_be_removed.append(id)
                     continue
                 PKB = {
                     'identity_key': identity_key.public,
                     'identity_key_id': identity_key.key_id,
+                    'identity_key_chain': chain,
                     'local_id': user.local_id,
                     'user_id': id,
                     'one_time_id': user.one_time_id,
@@ -781,6 +844,11 @@ class StickProtocol():
         """
         Makes the uploaded identity key the user's active one; same guarantees as `update_active_spk`.
 
+        Since 1.4.0 the upload may chain the new key to the one it replaces with `prev_key_id` and `signature`
+        (IDENTITY_CHAIN.md): both or neither, the previous key must be another identity key of the user, else
+        `InvalidIdentityKeyChain`. The fields are stored on a new key as given and never changed afterwards (a
+        retry of a known key keeps what was stored); the server cannot verify the signature, the clients do.
+
         Since 1.4.0 the upload may embed `signed_pre_key`, a signed prekey in the shape `update_active_spk` takes,
         signed by the new identity key. Both are activated in one transaction under the user's row lock, so there is
         never a moment where the active signed prekey is signed by a retired identity key, which a rotation in two
@@ -803,9 +871,15 @@ class StickProtocol():
         check_key_material(data)
         if signed_pre_key is not None:
             check_key_material(signed_pre_key)
+        chain = {'prev_key_id': data.get('prev_key_id'), 'signature': data.get('signature')}
+        if (chain['prev_key_id'] is None) != (chain['signature'] is None):
+            raise InvalidIdentityKeyChain('prev_key_id and signature go together')
         with transaction.atomic():
             self._lock_user(user)
-            outcome = self._rotate(IdentityKey, user, data, self.IDENTITY_KEY_FIELDS)
+            if chain['prev_key_id'] is not None:
+                if chain['prev_key_id'] == data['id'] or not IdentityKey.objects.filter(user=user, key_id=chain['prev_key_id']).exists():
+                    raise InvalidIdentityKeyChain('prev_key_id %r is not another identity key of user %s' % (chain['prev_key_id'], user.pk))
+            outcome = self._rotate(IdentityKey, user, data, self.IDENTITY_KEY_FIELDS, extra=chain)
             if signed_pre_key is not None:
                 if outcome in ('created', 'reactivated'):
                     self._rotate(SignedPreKey, user, signed_pre_key, self.SIGNED_PRE_KEY_FIELDS, resign=True)
@@ -825,13 +899,14 @@ class StickProtocol():
                 setattr(user, name, value)
 
     @staticmethod
-    def _rotate(model, user, data, fields, resign=False):
+    def _rotate(model, user, data, fields, resign=False, extra=None):
         """
         Activates one key under the caller's transaction and user lock. Returns `'created'`, `'reactivated'`
         (the same key was known but inactive, with no later rotation), `'active'` (a retry of the key in place) or
         `'superseded'` (a retry that arrived after a later rotation; nothing changes). With `resign`, a key known
         under that id with the same public part takes the uploaded signature, cipher, salt and timestamp and
-        becomes active whatever its history (`'resigned'`); only an identity key rotation asks for that.
+        becomes active whatever its history (`'resigned'`); only an identity key rotation asks for that. `extra`
+        are further column values written only when the key is created.
         """
         values = {field: data[field] for field in fields}
         existing = model.objects.filter(user=user, key_id=data['id']).order_by('-id').first()
@@ -855,7 +930,7 @@ class StickProtocol():
             existing.save(update_fields=['active'])
             return 'reactivated'
         model.objects.filter(user=user, active=True).update(active=False)
-        model.objects.create(user=user, key_id=data['id'], active=True, **values)
+        model.objects.create(user=user, key_id=data['id'], active=True, **values, **(extra or {}))
         return 'created'
 
     @staticmethod
@@ -953,9 +1028,10 @@ class StickProtocol():
             identity_keys = []
             for ik in identity_keys_list:
                 key = {'id': ik.key_id, 'public': ik.public, 'cipher': ik.cipher, 'salt': ik.salt, 'active': ik.active,
-                       'timestamp': ik.timestamp}
+                       'timestamp': ik.timestamp, 'prev_key_id': ik.prev_key_id, 'signature': ik.signature}
                 identity_keys.append(key)
             bundle['identity_keys'] = identity_keys
+            bundle['identity_mode'] = self.identity_mode
             signed_pre_keys = []
             for spk in signed_pre_keys_list:
                 key = {'id': spk.key_id, 'public': spk.public, 'cipher': spk.cipher, 'salt': spk.salt,

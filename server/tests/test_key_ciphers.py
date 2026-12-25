@@ -48,6 +48,7 @@ def make_account(username='alice', pre_key_ids=(1, 2, 3)):
                                 active=True, timestamp='1')
     for key_id in pre_key_ids:
         PreKey.objects.create(user=user, key_id=key_id, public=PUBLIC, cipher=v1_cipher(10 + key_id), salt=salt(10 + key_id))
+    user.refresh_from_db()  # the id as the database returns it (a string), as request handlers see it
     return user
 
 
