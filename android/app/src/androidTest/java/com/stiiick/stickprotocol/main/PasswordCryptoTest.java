@@ -67,13 +67,17 @@ public class PasswordCryptoTest {
         assertEquals(2, result.getJSONArray("preKeys").length());
         assertEquals(1, result.getJSONArray("signedPreKeys").length());
         assertEquals(1, result.getJSONArray("identityKeys").length());
+        // Since 1.4.0 a password change writes backup format v2, bound to the account and the key's slot.
+        String userId = android.preference.PreferenceManager.getDefaultSharedPreferences(
+                InstrumentationRegistry.getInstrumentation().getTargetContext()).getString("userId", "");
         JSONObject first = result.getJSONArray("preKeys").getJSONObject(0);
         assertEquals(1, first.getInt("id"));
         assertNotEquals(bundle.getJSONArray("preKeys").getJSONObject(0).getString("cipher"), first.getString("cipher"));
-        assertArrayEquals(privateKeys[0], stickProtocol.pbDecrypt(first.getString("cipher"), first.getString("salt"), next));
+        assertEquals(2, KeyBackup.formatOf(first.getString("cipher")));
+        assertArrayEquals(privateKeys[0], stickProtocol.openPrivateKey(first.getString("cipher"), first.getString("salt"), next, userId, "pk", 1));
         JSONObject identity = result.getJSONArray("identityKeys").getJSONObject(0);
         assertEquals(4, identity.getInt("id"));
-        assertArrayEquals(privateKeys[3], stickProtocol.pbDecrypt(identity.getString("cipher"), identity.getString("salt"), next));
+        assertArrayEquals(privateKeys[3], stickProtocol.openPrivateKey(identity.getString("cipher"), identity.getString("salt"), next, userId, "ik", 4));
     }
 
     @Test

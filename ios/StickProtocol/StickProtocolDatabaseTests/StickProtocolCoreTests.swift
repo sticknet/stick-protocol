@@ -92,6 +92,17 @@ final class StickProtocolCoreTests: XCTestCase {
         return ["id": id, "cipher": encrypted.cipher, "salt": encrypted.salt, "public": "ignored", "active": true]
     }
 
+    /// The generic reseal driven with the v1 primitives on both sides: what the library did before 1.4.0, kept
+    /// here to test the bundle handling (ids, shape, ownership) apart from the format.
+    private func reencryptV1(bundle: [String: Any], currentPassword: String, newPassword: String,
+                             keyMatches: ((Data, Data) -> Bool)? = nil, progress: (([String: Any]) -> Void)?) throws -> [String: Any] {
+        return try KeyBundleReencryption.reseal(
+            bundle: bundle,
+            open: { cipher, salt, _, _ in try PasswordCrypto.decrypt(cipherBase64: cipher, saltBase64: salt, password: currentPassword) },
+            seal: { key, _, _ in try PasswordCrypto.encrypt(key, password: newPassword) },
+            keyMatches: keyMatches, progress: progress)
+    }
+
     func testBundleIsReEncryptedPerGroupWithIdsPreserved() throws {
         let keys = (0..<4).map { _ in randomData(32) }
         let bundle: [String: Any] = [
@@ -100,7 +111,7 @@ final class StickProtocolCoreTests: XCTestCase {
             "identityKeys": [try entry(4, keys[3], "old")],
         ]
         var events = [[String: Any]]()
-        let result = try KeyBundleReencryption.reencrypt(bundle: bundle, currentPassword: "old", newPassword: "new") { events.append($0) }
+        let result = try reencryptV1(bundle: bundle, currentPassword: "old", newPassword: "new") { events.append($0) }
 
         let preKeys = try XCTUnwrap(result["preKeys"] as? [[String: Any]])
         let signed = try XCTUnwrap(result["signedPreKeys"] as? [[String: Any]])
@@ -121,12 +132,12 @@ final class StickProtocolCoreTests: XCTestCase {
     }
 
     func testMalformedBundleProducesNothing() throws {
-        XCTAssertThrowsError(try KeyBundleReencryption.reencrypt(bundle: ["preKeys": []], currentPassword: "a", newPassword: "b", progress: nil))
+        XCTAssertThrowsError(try reencryptV1(bundle: ["preKeys": []], currentPassword: "a", newPassword: "b", progress: nil))
         let missingSalt: [String: Any] = ["preKeys": [["id": 1, "cipher": "AAAA"]], "signedPreKeys": [], "identityKeys": []]
-        XCTAssertThrowsError(try KeyBundleReencryption.reencrypt(bundle: missingSalt, currentPassword: "a", newPassword: "b", progress: nil))
+        XCTAssertThrowsError(try reencryptV1(bundle: missingSalt, currentPassword: "a", newPassword: "b", progress: nil))
         let shortCipher: [String: Any] = ["preKeys": [["id": 1, "cipher": randomData(16).base64EncodedString(), "salt": randomData(32).base64EncodedString()]],
                                           "signedPreKeys": [], "identityKeys": []]
-        XCTAssertThrowsError(try KeyBundleReencryption.reencrypt(bundle: shortCipher, currentPassword: "a", newPassword: "b", progress: nil))
+        XCTAssertThrowsError(try reencryptV1(bundle: shortCipher, currentPassword: "a", newPassword: "b", progress: nil))
     }
 
     // MARK: Bridged values
@@ -193,12 +204,12 @@ final class StickProtocolCoreTests: XCTestCase {
         let bundle: [String: Any] = ["preKeys": [entryWithPublic], "signedPreKeys": [], "identityKeys": []]
 
         // The ownership check is supplied by the caller; a refusing check blocks the entry, an accepting one passes it.
-        XCTAssertThrowsError(try KeyBundleReencryption.reencrypt(bundle: bundle, currentPassword: "pw", newPassword: "new", keyMatches: { _, _ in false }, progress: nil))
-        XCTAssertNoThrow(try KeyBundleReencryption.reencrypt(bundle: bundle, currentPassword: "pw", newPassword: "new", keyMatches: { _, _ in true }, progress: nil))
+        XCTAssertThrowsError(try reencryptV1(bundle: bundle, currentPassword: "pw", newPassword: "new", keyMatches: { _, _ in false }, progress: nil))
+        XCTAssertNoThrow(try reencryptV1(bundle: bundle, currentPassword: "pw", newPassword: "new", keyMatches: { _, _ in true }, progress: nil))
 
         // A key that is not a 32-byte scalar is refused whatever the check says.
         let shortKey = try PasswordCrypto.encrypt(randomData(16), password: "pw")
         let shortBundle: [String: Any] = ["preKeys": [["id": 2, "cipher": shortKey.cipher, "salt": shortKey.salt]], "signedPreKeys": [], "identityKeys": []]
-        XCTAssertThrowsError(try KeyBundleReencryption.reencrypt(bundle: shortBundle, currentPassword: "pw", newPassword: "new", keyMatches: { _, _ in true }, progress: nil))
+        XCTAssertThrowsError(try reencryptV1(bundle: shortBundle, currentPassword: "pw", newPassword: "new", keyMatches: { _, _ in true }, progress: nil))
     }
 }

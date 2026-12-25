@@ -59,8 +59,16 @@ enum SPDefaultsKey {
     /// Which accessibility class the password Keychain item was last written with; see PasswordItem.
     static let passwordItemAccessibility  = "stickProtocolPasswordItemAccessibility"
 
+    /// The account's key backup salt (base64) and Argon2id parameter set (server/KEY_BACKUP.md); absent until the
+    /// account writes format v2. The salt is public, it is stored in every v2 row on the server.
+    static let backupSalt                  = "stickProtocolBackupSalt"
+    static let backupParameterSet          = "stickProtocolBackupParameterSet"
+    /// Set when a login returned a v1 row: the app should upgrade the account's ciphers in the background.
+    static let backupUpgradeNeeded         = "stickProtocolBackupUpgradeNeeded"
+
     static let all = [userId, localId, activeIdentityKeyId, activeIdentityKeyTimestamp,
-                      activeSignedPreKeyId, activeSignedPreKeyTimestamp, passwordItemAccessibility]
+                      activeSignedPreKeyId, activeSignedPreKeyTimestamp, passwordItemAccessibility,
+                      backupSalt, backupParameterSet, backupUpgradeNeeded]
 }
 
 // MARK: - Value coercion for dictionaries that crossed a bridge
@@ -207,6 +215,144 @@ enum PasswordCrypto {
     }
 }
 
+// MARK: - Key backup format v2
+
+/// Key backup format v2 (server/KEY_BACKUP.md): one Argon2id derivation per account, HKDF-SHA256 to the key
+/// encryption key, AES-256-GCM per key with the key's slot bound as associated data. The stored cipher is
+/// `0x02 ∥ parameter set ∥ nonce (12) ∥ ciphertext ∥ tag (16)`, 62 bytes for a 32-byte private key, and the stored
+/// salt is the account's backup salt. The format is told from v1 (always 64 bytes) by length and marker.
+///
+/// Everything here is pure: no password store, no defaults, no cache. `StickProtocol` owns those.
+enum KeyBackup {
+    static let version2: UInt8 = 0x02
+    /// Argon2id 64 MiB, 3 passes, 4 lanes: RFC 9106's second recommendation.
+    static let parameterSet64MiB: UInt8 = 0x01
+    /// Argon2id 32 MiB, 4 passes, 4 lanes: for devices on which the first set takes longer than the threshold.
+    static let parameterSet32MiB: UInt8 = 0x02
+    static let saltLength = 32
+    static let nonceLength = 12
+    static let tagLength = 16
+    static let keyLength = 32
+    static let v1CipherLength = 64
+    static let v2KeyCipherLength = 2 + nonceLength + keyLength + tagLength
+    static let kekInfo = "stick-kek-v2"
+    static let keyAadPrefix = "stick-key-v2|"
+    static let dataAadPrefix = "stick-data-v2|"
+    /// Above this, the 64 MiB set is too slow for the device and the 32 MiB set is chosen (once per account).
+    static let fallbackThresholdSeconds = 1.5
+
+    enum Format: Equatable { case v1, v2(parameterSet: UInt8), unknown }
+
+    static func isKnownParameterSet(_ set: UInt8) -> Bool {
+        return set == parameterSet64MiB || set == parameterSet32MiB
+    }
+
+    /// `.v1` for a 64-byte cipher, `.v2` for a v2 cipher naming a known parameter set, `.unknown` otherwise.
+    static func format(of cipherBase64: String?) -> Format {
+        guard let cipherBase64 = cipherBase64, let raw = Data(base64Encoded: cipherBase64) else { return .unknown }
+        if raw.count == v1CipherLength { return .v1 }
+        if raw.count >= 2 + nonceLength + tagLength, raw[raw.startIndex] == version2, isKnownParameterSet(raw[raw.startIndex + 1]) {
+            return .v2(parameterSet: raw[raw.startIndex + 1])
+        }
+        return .unknown
+    }
+
+    /// `master = Argon2id(password, salt)` with the named set, 32 bytes.
+    static func master(password: String, salt: Data, parameterSet: UInt8) throws -> Data {
+        let memoryKiB: Int, passes: Int
+        switch parameterSet {
+        case parameterSet64MiB: memoryKiB = 64 * 1024; passes = 3
+        case parameterSet32MiB: memoryKiB = 32 * 1024; passes = 4
+        default: throw SPError.malformedInput("unknown parameter set \(parameterSet)")
+        }
+        guard salt.count == saltLength else { throw SPError.malformedInput("backup salt has unexpected length") }
+        guard let passwordData = password.data(using: .utf8) else { throw SPError.malformedInput("password is not UTF-8") }
+        do {
+            let (hash, _) = try Argon2.hash(iterations: UInt32(passes), memoryInKiB: UInt32(memoryKiB), threads: 4, password: passwordData,
+                                            salt: salt, desiredLength: keyLength, variant: .id, version: .v13)
+            return hash
+        } catch {
+            throw SPError.cryptoFailure("argon2: \(error)")
+        }
+    }
+
+    /// `kek = HKDF-SHA256(master, salt = empty, info = "stick-kek-v2", 32)` as in RFC 5869.
+    static func kek(master: Data) throws -> Data {
+        do {
+            let derived = try HKDF(password: [UInt8](master), salt: nil, info: [UInt8](kekInfo.utf8), keyLength: keyLength, variant: .sha2(.sha256)).calculate()
+            return Data(derived)
+        } catch {
+            throw SPError.cryptoFailure("hkdf: \(error)")
+        }
+    }
+
+    static func deriveKek(password: String, salt: Data, parameterSet: UInt8) throws -> Data {
+        return try kek(master: try master(password: password, salt: salt, parameterSet: parameterSet))
+    }
+
+    /// The associated data of a private key: the account, the key type (`ik`, `spk`, `pk`) and the id.
+    static func keyAad(userId: String, keyType: String, keyId: UInt32) -> Data {
+        return Data((keyAadPrefix + userId + "|" + keyType + "|" + String(keyId)).utf8)
+    }
+
+    /// The associated data of other data of the integrator, told apart from keys and from each other by a purpose.
+    static func dataAad(userId: String, purpose: String) -> Data {
+        return Data((dataAadPrefix + userId + "|" + purpose).utf8)
+    }
+
+    /// Seals `plaintext` with a fresh nonce; the result is the stored cipher's bytes.
+    static func seal(kek: Data, parameterSet: UInt8, plaintext: Data, aad: Data) throws -> Data {
+        return try seal(kek: kek, parameterSet: parameterSet, plaintext: plaintext, aad: aad, nonce: try PasswordCrypto.randomBytes(nonceLength))
+    }
+
+    static func seal(kek: Data, parameterSet: UInt8, plaintext: Data, aad: Data, nonce: Data) throws -> Data {
+        guard isKnownParameterSet(parameterSet) else { throw SPError.malformedInput("unknown parameter set \(parameterSet)") }
+        guard nonce.count == nonceLength, kek.count == keyLength else { throw SPError.malformedInput("nonce or key has unexpected length") }
+        do {
+            let gcm = GCM(iv: [UInt8](nonce), additionalAuthenticatedData: [UInt8](aad), tagLength: tagLength, mode: .combined)
+            let aes = try AES(key: [UInt8](kek), blockMode: gcm, padding: .noPadding)
+            let sealed = try aes.encrypt([UInt8](plaintext))
+            return Data([version2, parameterSet]) + nonce + Data(sealed)
+        } catch {
+            throw SPError.cryptoFailure("aes-gcm seal: \(error)")
+        }
+    }
+
+    /// Opens a v2 cipher. `cryptoFailure` when the key, the associated data or the bytes are not the ones it was
+    /// sealed with; `malformedInput` when the bytes are not a v2 cipher at all.
+    static func open(kek: Data, cipher: Data, aad: Data) throws -> Data {
+        guard cipher.count >= 2 + nonceLength + tagLength, cipher[cipher.startIndex] == version2,
+              isKnownParameterSet(cipher[cipher.startIndex + 1]) else {
+            throw SPError.malformedInput("not a v2 cipher")
+        }
+        guard kek.count == keyLength else { throw SPError.malformedInput("key has unexpected length") }
+        let nonce = [UInt8](cipher.dropFirst(2).prefix(nonceLength))
+        let sealed = [UInt8](cipher.dropFirst(2 + nonceLength))
+        do {
+            let gcm = GCM(iv: nonce, additionalAuthenticatedData: [UInt8](aad), tagLength: tagLength, mode: .combined)
+            let aes = try AES(key: [UInt8](kek), blockMode: gcm, padding: .noPadding)
+            return Data(try aes.decrypt(sealed))
+        } catch {
+            throw SPError.cryptoFailure("aes-gcm open: \(error)")
+        }
+    }
+
+    /// The parameter set for a new account on this device: the 64 MiB set unless one derivation with it takes
+    /// longer than the threshold, then the 32 MiB set. Measured once, when the account moves to v2 or registers.
+    static func chooseParameterSet() -> UInt8 {
+        let start = Date()
+        guard (try? master(password: "timing probe", salt: Data(count: saltLength), parameterSet: parameterSet64MiB)) != nil else {
+            return parameterSet32MiB
+        }
+        return Date().timeIntervalSince(start) > fallbackThresholdSeconds ? parameterSet32MiB : parameterSet64MiB
+    }
+
+    /// The cache key of a derived kek: one entry per distinct salt and parameter set an account's rows carry.
+    static func cacheKey(salt: Data, parameterSet: UInt8) -> String {
+        return salt.base64EncodedString() + ":" + String(parameterSet)
+    }
+}
+
 /// Sizes and limits of the keys the server stores for an account.
 enum KeyLimits {
     /// A Curve25519 private scalar.
@@ -268,18 +414,23 @@ enum ChainSync {
 
 // MARK: - Re-encryption of a server key bundle
 
-/// Re-encrypts every private key in the bundle the server returns for the current password under a new password.
-/// Unlike re-encrypting the local store, this covers keys another device of the account created; the server
-/// refuses a password change that does not cover every stored key.
+/// Re-encrypts every private key in the bundle the server returns for the current password. Unlike re-encrypting
+/// the local store, this covers keys another device of the account created; the server refuses a password change
+/// or an upgrade that does not cover every stored key.
 enum KeyBundleReencryption {
     static let groups = ["preKeys", "signedPreKeys", "identityKeys"]
+    static let keyTypes = ["preKeys": "pk", "signedPreKeys": "spk", "identityKeys": "ik"]
 
-    /// `keyMatches` decides whether a recovered private key belongs to a serialized public key; it is supplied by
-    /// the layer that has libsignal. When an entry carries its `public` key and the check fails, nothing is returned:
-    /// a damaged entry that still decrypts must not replace a usable backup.
-    static func reencrypt(bundle: [String: Any], currentPassword: String, newPassword: String,
-                          keyMatches: ((Data, Data) -> Bool)? = nil,
-                          progress: (([String: Any]) -> Void)?) throws -> [String: Any] {
+    /// `open(cipher, salt, keyType, id)` recovers a row's private key in whatever format the row is in;
+    /// `seal(privateKey, keyType, id)` produces the new `cipher` and `salt`. `keyMatches` decides whether a
+    /// recovered private key belongs to a serialized public key; it is supplied by the layer that has libsignal.
+    /// When an entry carries its `public` key and the check fails, nothing is returned: a damaged entry that still
+    /// decrypts must not replace a usable backup.
+    static func reseal(bundle: [String: Any],
+                       open: (String, String, String, UInt32) throws -> Data,
+                       seal: (Data, String, UInt32) throws -> (cipher: String, salt: String),
+                       keyMatches: ((Data, Data) -> Bool)? = nil,
+                       progress: (([String: Any]) -> Void)?) throws -> [String: Any] {
         var entries = [String: [[String: Any]]]()
         var total = 0
         for group in groups {
@@ -292,13 +443,14 @@ enum KeyBundleReencryption {
         var result = [String: Any]()
         var done = 0
         for group in groups {
+            let keyType = keyTypes[group]!
             var out = [[String: Any]]()
             for entry in entries[group] ?? [] {
                 guard let id = spUInt32(entry["id"]), let cipher = entry["cipher"] as? String,
                       let salt = entry["salt"] as? String else {
                     throw SPError.malformedInput("bundle.\(group) entry is missing id, cipher or salt")
                 }
-                let plaintext = try PasswordCrypto.decrypt(cipherBase64: cipher, saltBase64: salt, password: currentPassword)
+                let plaintext = try open(cipher, salt, keyType, id)
                 guard plaintext.count == KeyLimits.privateKeyLength else {
                     throw SPError.cryptoFailure("bundle.\(group) \(id): recovered key has unexpected length")
                 }
@@ -307,7 +459,7 @@ enum KeyBundleReencryption {
                         throw SPError.cryptoFailure("bundle.\(group) \(id): recovered key does not belong to its public key")
                     }
                 }
-                let encrypted = try PasswordCrypto.encrypt(plaintext, password: newPassword)
+                let encrypted = try seal(plaintext, keyType, id)
                 out.append(["id": id, "cipher": encrypted.cipher, "salt": encrypted.salt])
                 done += 1
                 progress?(["progress": done, "total": total])
@@ -315,5 +467,23 @@ enum KeyBundleReencryption {
             result[group] = out
         }
         return result
+    }
+
+    /// What a bundle says about the account's backup: the salt and set of its first v2 row, and whether any row is v1.
+    static func backupState(of bundle: [String: Any]) -> (saltBase64: String?, parameterSet: UInt8, anyV1: Bool) {
+        var salt: String? = nil
+        var set: UInt8 = 0
+        var anyV1 = false
+        for group in groups {
+            for entry in bundle[group] as? [[String: Any]] ?? [] {
+                switch KeyBackup.format(of: entry["cipher"] as? String) {
+                case .v1: anyV1 = true
+                case .v2(let parameterSet):
+                    if salt == nil, let rowSalt = entry["salt"] as? String { salt = rowSalt; set = parameterSet }
+                case .unknown: break
+                }
+            }
+        }
+        return (salt, set, anyV1)
     }
 }
