@@ -629,12 +629,26 @@ public class SP {
     * @return plaintext - String
     */
     public func decryptTextPairwise(senderId: String, isStickyKey: Bool, cipher: String) -> String? {
+        return decryptTextPairwise(senderId: senderId, isStickyKey: isStickyKey, cipher: cipher, identityKeyId: nil)
+    }
+
+    /// As above, with the protocol store bound to the identity key `identityKeyId` (nil: the active one): a prekey
+    /// message encrypted to an older identity key of this account opens only with that key. Nil when the account
+    /// does not hold that key.
+    private func decryptTextPairwise(senderId: String, isStickyKey: Bool, cipher: String, identityKeyId: UInt32?) -> String? {
         guard let cipherData = Data(base64Encoded: cipher) else {
             spLog("decryptTextPairwise: cipher is not base64")
             return nil
         }
         do {
             let manager = try encryptionManager()
+            if let identityKeyId = identityKeyId {
+                guard manager.storage.loadIdentityKey(withId: identityKeyId) != nil else {
+                    spLog("decryptTextPairwise: identity key \(identityKeyId) is not stored")
+                    return nil
+                }
+                manager.storage.boundIdentityKeyId = identityKeyId
+            }
             let sessionCipher = SessionCipher(address: address(senderId), context: manager.signalContext)
             let type = isStickyKey ? SignalCiphertextType.preKeyMessage : SignalCiphertextType.unknown
             let decryptedBytes = try sessionCipher.decryptCiphertext(SignalCiphertext(data: cipherData, type: type))
@@ -930,7 +944,7 @@ public class SP {
             SP.chainLock.lock()
             defer { SP.chainLock.unlock() }
 
-            // Decided before the decrypt below, which swaps the identity key and costs a pairwise decryption.
+            // Decided before the decrypt below, which costs a pairwise decryption.
             if let localData = manager.storage.loadSenderKey(for: senderKeyName),
                let local = try? SenderKeyRecord(data: localData, context: manager.signalContext), !local.isEmpty(),
                ChainSync.keepLocal(localKeyId: local.getSKSId(), localIteration: local.getSKSIteration(),
@@ -967,49 +981,34 @@ public class SP {
     }
 
     /***
-    * This method is used to decrypt a sticky key (sender key). Before attempting to decrypt the ciphertext,
-    * it will check and swap the current active identity key if needed.
-    *
-    * @param senderId - userId of the sender
-    * @param cipher - the encrypted key
-    * @param identityKeyId - the identity key id of the target user that was used to encrypt the sender key
-    */
+     * This method is used to decrypt a sticky key (sender key) that was encrypted to the identity key
+     * `identityKeyId` of this account, which may be an older one. The protocol store used for the decryption is
+     * bound to that key; nothing global changes, so rotations and other decryptions running at the same time are
+     * unaffected. Before 1.4.0 the active identity key was swapped for the duration of the call, which let a
+     * concurrent rotation sign with, or a concurrent decryption use, the wrong key.
+     *
+     * @param senderId - userId of the sender
+     * @param cipher - the encrypted key
+     * @param identityKeyId - the identity key id of the target user that was used to encrypt the sender key
+     * @return the decrypted key, or nil when it does not decrypt or the identity key is not stored
+     */
     public func decryptStickKey(senderId: String, cipher: String, identityKeyId: Int) -> String? {
-        let activeIdentityKeyId = defaults.integer(forKey: SPDefaultsKey.activeIdentityKeyId)
-        let swapped = activeIdentityKeyId != identityKeyId
-        guard let requestedId = UInt32(exactly: identityKeyId), let activeId = UInt32(exactly: activeIdentityKeyId) else {
+        guard let keyId = UInt32(exactly: identityKeyId) else {
             spLog("decryptStickKey: identity key id out of range")
             return nil
         }
-        if swapped {
-            guard swapIdentityKey(keyId: requestedId) else {
-                spLog("decryptStickKey: identity key \(identityKeyId) is not stored")
-                return nil
-            }
-        }
-        defer {
-            // The swap must not outlive this call, whatever the decryption does.
-            if swapped {
-                swapIdentityKey(keyId: activeId)
-            }
-        }
-        return decryptTextPairwise(senderId: senderId, isStickyKey: true, cipher: cipher)
+        return decryptTextPairwise(senderId: senderId, isStickyKey: true, cipher: cipher, identityKeyId: keyId)
     }
 
-    /***
-     * This method is used to swap the identity key, setting the provided keyId as being active.
-     *
-     * @param keyId - int
-     * @return whether a key with that id was stored and made active
+    /**
+     * The identity public key of the other side of the pairwise session with `oneTimeId`, base64 of the serialized
+     * key, or nil when there is no session. It names the key the session was built against, which a
+     * standard-session sender key upload sends so the recipient can open the key with that identity key after a
+     * rotation (server library 1.4.0, `identity_key_public`).
      */
-    @discardableResult
-    public func swapIdentityKey(keyId: UInt32) -> Bool {
-        guard let manager = try? encryptionManager(),
-              let identityKeyPair = manager.storage.loadIdentityKey(withId: keyId) else {
-            return false
-        }
-        _ = manager.storage.setActiveIdentityKeyPair(keyPair: identityKeyPair)
-        return true
+    public func remoteIdentityKey(oneTimeId: String) -> String? {
+        guard let manager = try? encryptionManager() else { return nil }
+        return SessionCipher(address: address(oneTimeId), context: manager.signalContext).remoteIdentityKey()?.base64EncodedString()
     }
 
     /****************************** END OF STICKY SESSION METHODS ******************************/
@@ -1017,17 +1016,21 @@ public class SP {
     /****************************** START OF USER KEYS METHODS ******************************/
 
     /**
-     * This method is used to refresh the identity key creating a new identity key and setting it as
-     * active.
+     * Prepares an identity key rotation: a new identity key and a new signed prekey signed by it, both stored but
+     * not yet active. The caller uploads the result to the server, which activates both in one transaction (server
+     * library 1.4.0), and then calls `commitIdentityKeyRotation()` to activate them here. Nothing on the device
+     * changes until then: a failed upload leaves the active keys as they were, the server never learns of the new
+     * ones, and the next call discards them and prepares fresh ones. Before 1.4.0 the new key went active locally
+     * first, so a failed upload left the device one key ahead of the server.
      *
      * @param identityKeyAge - lifetime of an identity key in millis
-     * @return identity key as a Dictionary containing the following, or nil when the key is young enough or
-     *         no password is stored:
+     * @return nil when the active key is young enough or no password is stored, else a Dictionary containing:
      *            * id - int, id of the identity key
      *            * public - String, public part of the key
      *            * cipher - String, private part encrypted
      *            * salt - String, salt used to encrypt the private part
      *            * timestamp - Long, unix timestamp
+     *            * signedPreKey - Dictionary, the new signed prekey (id, public, signature, cipher, salt, timestamp)
      */
     public func refreshIdentityKey(identityKeyAge: UInt64) -> [String: Any]? {
         let activeTimestamp = Int64(defaults.integer(forKey: SPDefaultsKey.activeIdentityKeyTimestamp))
@@ -1038,17 +1041,81 @@ public class SP {
         }
         do {
             let manager = try encryptionManager()
-            let identityKey = manager.storage.generateIdentityKeyPair().identityKeyPair
-            let encrypted = try sealPrivateKey(identityKey.privateKey, keyType: "ik", keyId: UInt32(clamping: defaults.integer(forKey: SPDefaultsKey.activeIdentityKeyId)), password: password, userId: myUserId)
-            return ["id": defaults.integer(forKey: SPDefaultsKey.activeIdentityKeyId),
+            guard let keyHelper = manager.keyHelper() else { throw SPError.storage("no key helper") }
+            discardPendingRotation(manager: manager)
+
+            let activeId = defaults.integer(forKey: SPDefaultsKey.activeIdentityKeyId)
+            guard activeId >= 0, UInt32(clamping: activeId) <= KeyLimits.maxIdentityKeyId else { throw SPError.storage("identity key ids exhausted") }
+            let identityKeyId = UInt32(activeId) + 1
+            let timestamp = Date().timestamp
+            guard let identityKey = keyHelper.generateIdentityKeyPair() else { throw SPError.cryptoFailure("identity key generation failed") }
+            guard manager.storage.storeIdentityKey(identityKeyId: identityKeyId, timestamp: timestamp, identityKeyPair: identityKey) else {
+                throw SPError.storage("identity key \(identityKeyId) not stored")
+            }
+            let activeSpkId = defaults.integer(forKey: SPDefaultsKey.activeSignedPreKeyId)
+            guard activeSpkId >= 0, activeSpkId < Int(UInt32.max) else { throw SPError.storage("active signed prekey id out of range") }
+            guard let signedPreKey = keyHelper.generateSignedPreKey(withIdentity: identityKey, signedPreKeyId: UInt32(activeSpkId) + 1),
+                  let spkPair = signedPreKey.keyPair, let spkData = signedPreKey.serializedData() else {
+                throw SPError.cryptoFailure("signed prekey generation failed")
+            }
+            guard manager.storage.storeSignedPreKey(spkData, signedPreKeyId: signedPreKey.preKeyId) else {
+                throw SPError.storage("signed prekey not stored")
+            }
+            defaults.set(Int(identityKeyId), forKey: SPDefaultsKey.pendingIdentityKeyId)
+            defaults.set(Int(signedPreKey.preKeyId), forKey: SPDefaultsKey.pendingSignedPreKeyId)
+
+            let encrypted = try sealPrivateKey(identityKey.privateKey, keyType: "ik", keyId: identityKeyId, password: password, userId: myUserId)
+            let spkEncrypted = try sealPrivateKey(spkPair.privateKey, keyType: "spk", keyId: signedPreKey.preKeyId, password: password, userId: myUserId)
+            let signedPreKeyMap: [String: Any] = ["id": signedPreKey.preKeyId,
+                                                  "public": spkPair.publicKey.base64EncodedString(),
+                                                  "signature": signedPreKey.signature.base64EncodedString(),
+                                                  "cipher": spkEncrypted.cipher,
+                                                  "salt": spkEncrypted.salt,
+                                                  "timestamp": signedPreKey.unixTimestamp]
+            return ["id": identityKeyId,
                     "public": identityKey.publicKey.base64EncodedString(),
                     "cipher": encrypted.cipher,
                     "salt": encrypted.salt,
-                    "timestamp": Int64(defaults.integer(forKey: SPDefaultsKey.activeIdentityKeyTimestamp))]
+                    "timestamp": timestamp,
+                    "signedPreKey": signedPreKeyMap]
         } catch {
             spLog("refreshIdentityKey: \(error)")
             return nil
         }
+    }
+
+    /**
+     * Activates the identity key and signed prekey the last `refreshIdentityKey` prepared, once the server accepted
+     * them. False when no rotation is pending or its keys are gone.
+     */
+    @discardableResult
+    public func commitIdentityKeyRotation() -> Bool {
+        let identityKeyId = defaults.integer(forKey: SPDefaultsKey.pendingIdentityKeyId)
+        let signedPreKeyId = defaults.integer(forKey: SPDefaultsKey.pendingSignedPreKeyId)
+        guard identityKeyId > 0, signedPreKeyId > 0, let manager = try? encryptionManager(),
+              let identityKey = manager.storage.loadIdentityKey(withId: UInt32(identityKeyId)),
+              let signedPreKeyData = manager.storage.loadSignedPreKey(withId: UInt32(signedPreKeyId)),
+              let signedPreKey = try? SignedPreKey(serializedData: signedPreKeyData) else {
+            spLog("commitIdentityKeyRotation: no pending rotation, or its keys are gone")
+            defaults.removeObject(forKey: SPDefaultsKey.pendingIdentityKeyId)
+            defaults.removeObject(forKey: SPDefaultsKey.pendingSignedPreKeyId)
+            return false
+        }
+        _ = manager.storage.setActiveIdentityKeyPair(keyPair: identityKey)
+        defaults.set(identityKeyId, forKey: SPDefaultsKey.activeIdentityKeyId)
+        defaults.set(Date().timestamp, forKey: SPDefaultsKey.activeIdentityKeyTimestamp)
+        defaults.set(signedPreKeyId, forKey: SPDefaultsKey.activeSignedPreKeyId)
+        defaults.set(UInt64(signedPreKey.unixTimestamp) ?? UInt64(Date().timestamp), forKey: SPDefaultsKey.activeSignedPreKeyTimestamp)
+        defaults.removeObject(forKey: SPDefaultsKey.pendingIdentityKeyId)
+        defaults.removeObject(forKey: SPDefaultsKey.pendingSignedPreKeyId)
+        return true
+    }
+
+    /// Forgets the keys of a rotation the server never accepted, so the next attempt starts fresh. The records stay
+    /// in the store under their ids; the ids are never reused, since the next rotation counts from the active ids.
+    private func discardPendingRotation(manager: EncryptionManager) {
+        defaults.removeObject(forKey: SPDefaultsKey.pendingIdentityKeyId)
+        defaults.removeObject(forKey: SPDefaultsKey.pendingSignedPreKeyId)
     }
 
     /**
@@ -1374,8 +1441,22 @@ public class SP {
      * @param cipherSenderKey - encrypted sender key
      */
     public func initStandardGroupSession(senderId: String, groupId: String, cipherSenderKey: String?) {
+        initStandardGroupSession(senderId: senderId, groupId: groupId, cipherSenderKey: cipherSenderKey, identityKeyId: nil)
+    }
+
+    /// As above, with the identity key the sender sealed the key to (server library 1.4.0 returns it as
+    /// `identity_key_ids`), so a key sealed before a rotation of this account still opens. Nil: the active key.
+    public func initStandardGroupSession(senderId: String, groupId: String, cipherSenderKey: String?, identityKeyId: Int?) {
         guard let cipherSenderKey = cipherSenderKey else { return }
-        guard let senderKey = decryptTextPairwise(senderId: senderId, isStickyKey: false, cipher: cipherSenderKey) else { return }
+        var keyId: UInt32? = nil
+        if let identityKeyId = identityKeyId {
+            guard let exact = UInt32(exactly: identityKeyId) else {
+                spLog("initStandardGroupSession: identity key id out of range")
+                return
+            }
+            keyId = exact
+        }
+        guard let senderKey = decryptTextPairwise(senderId: senderId, isStickyKey: false, cipher: cipherSenderKey, identityKeyId: keyId) else { return }
         processDistributionMessage(senderKey, senderId: senderId, groupId: groupId, caller: "initStandardGroupSession")
     }
 

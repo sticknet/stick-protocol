@@ -42,6 +42,7 @@ function fakeProtocol(overrides: Partial<Record<string, any>> = {}) {
         ratchetChain: async () => { log.push('ratchetChain'); },
         refreshSignedPreKey: async () => null,
         refreshIdentityKey: async () => null,
+        commitIdentityKeyRotation: async () => { log.push('commitIdentityKeyRotation'); return true; },
         initStandardGroupSession: async () => { log.push('initStandardGroupSession'); },
         ...overrides,
     };
@@ -277,4 +278,93 @@ test('getStickId uploads missing sender keys and syncs the chain forward only', 
     assert.deepEqual(result.connectionsIds, [OTHER]);
     assert.ok(protocol.log.includes('ratchetChain'));
     assert.equal(axios.calls[0].body.isSticky, true);
+});
+
+test('a standard sender key is uploaded with the identity key the session was built against, when the library knows it', async () => {
+    const protocol = fakeProtocol({
+        pairwiseSessionExists: async () => true,
+        sessionExists: async () => true,
+        getRemoteIdentityKey: async (oneTimeId: string) => {
+            if (oneTimeId === 'otid-b') return 'BQ==';
+            if (oneTimeId === 'otid-c') return null;
+            throw new Error('native failure');
+        },
+    });
+    const axios = fakeAxios({
+        '/api/fetch-uploaded-sks/': () => ({ members: {} }),
+        '/api/upload-standard-sks/': () => ({}),
+    });
+    const sph = handlers(axios, protocol);
+    await sph.checkStandardSessionKeys('g1', 'g1', [{ id: 'b', oneTimeId: 'otid-b' }, { id: 'c', oneTimeId: 'otid-c' }, { id: 'd', oneTimeId: 'otid-d' }]);
+    const upload = axios.calls.find((c) => c.url.endsWith('/api/upload-standard-sks/'))!;
+    assert.deepEqual(upload.body.keysToUpload['otid-b'], { key: 'sender-key-cipher', identityKeyPublic: 'BQ==' });
+    assert.equal(upload.body.keysToUpload['otid-c'], 'sender-key-cipher', 'no session record to read: the bare key, as before');
+    assert.equal(upload.body.keysToUpload['otid-d'], 'sender-key-cipher', 'a failing lookup does not stop the upload');
+});
+
+test('a fetched standard sender key is opened with the identity key the server names, or the active one', async () => {
+    const opened: any[] = [];
+    const protocol = fakeProtocol({
+        pairwiseSessionExists: async () => true,
+        sessionExists: async () => false,
+        initStandardGroupSession: async (...args: any[]) => { opened.push(args); },
+    });
+    const axios = fakeAxios({
+        '/api/fetch-standard-sks/': () => ({ senderKeys: { 'otid-b': 'kb', 'otid-c': 'kc', 'otid-d': null }, identityKeyIds: { 'otid-b': 4, 'otid-c': null } }),
+        '/api/fetch-uploaded-sks/': () => ({ members: { 'otid-b': { exists: true }, 'otid-c': { exists: true }, 'otid-d': { exists: true } } }),
+    });
+    const sph = handlers(axios, protocol);
+    await sph.checkStandardSessionKeys('g1', 'g1', [{ id: 'b', oneTimeId: 'otid-b' }, { id: 'c', oneTimeId: 'otid-c' }, { id: 'd', oneTimeId: 'otid-d' }]);
+    assert.deepEqual(opened, [['otid-b', 'g1', 'kb', 4], ['otid-c', 'g1', 'kc', null]]);
+    // A server on 1.3.x that returns no `identityKeyIds` at all still works.
+    const older = fakeAxios({ '/api/fetch-standard-sks/': () => ({ senderKeys: { 'otid-b': 'kb' } }) });
+    opened.length = 0;
+    await handlers(older, protocol).fetchStandardSenderKey('g1', 'g1', 'otid-b');
+    assert.deepEqual(opened, [['otid-b', 'g1', 'kb', null]]);
+    // A present map that is malformed, lacks the key asked for, or names a non-integer is a typed error, not a
+    // silent fall back to the active key, which would fail to open a one-time key for good.
+    for (const identityKeyIds of ['four', { 'otid-b': 'four' }, { 'otid-b': 4.5 }, { 'otid-b': -1 }, {}]) {
+        const bad = fakeAxios({ '/api/fetch-standard-sks/': () => ({ senderKeys: { 'otid-b': 'kb' }, identityKeyIds }) });
+        await assert.rejects(handlers(bad, protocol).fetchStandardSenderKey('g1', 'g1', 'otid-b'), StickProtocolHandlersError, JSON.stringify(identityKeyIds));
+    }
+    // A key the server already handed out comes back as an empty string: nothing to install, nothing malformed.
+    const consumed = fakeAxios({ '/api/fetch-standard-sks/': () => ({ senderKeys: { 'otid-b': '' }, identityKeyIds: { 'otid-b': 4 } }) });
+    opened.length = 0;
+    await handlers(consumed, protocol).fetchStandardSenderKey('g1', 'g1', 'otid-b');
+    assert.deepEqual(opened, []);
+});
+
+test('a chain the server holds but the device could not re-establish is replaced by the next chain for every member', async () => {
+    const partyId = STICK_ID.slice(0, 36);
+    const protocol = fakeProtocol({ sessionExists: async (_m: string, stickId: string) => stickId !== STICK_ID });
+    const axios = fakeAxios({
+        '/api/fetch-uploaded-sks/': () => ({ stickId: STICK_ID, partyId, members: { [USER]: { exists: true }, [OTHER]: { exists: true } }, step: 40 }),
+        '/api/fetch-pkbs/': () => ({ bundles: { [OTHER]: bundle(1), [USER]: bundle(2) }, usersId: [OTHER, USER] }),
+        '/api/upload-sks/': () => ({ success: true }),
+    });
+    const sph = handlers(axios, protocol);
+    const result = await sph.getStickId([], [OTHER], false, 'multi');
+    assert.equal(result.stickId, partyId + '1', 'chain 0 is lost on this device: chain 1 starts');
+    const upload = axios.calls.find((c) => c.url.endsWith('/api/upload-sks/'))!;
+    assert.deepEqual(new Set(upload.body.usersId), new Set([USER, OTHER]));
+    assert.equal(upload.body.keys[USER].stickId, partyId + '1');
+    assert.ok(!protocol.log.includes('ratchetChain'), 'a fresh chain is not synced to the old step');
+    // With the local session present, the chain the server names is used as before.
+    const intact = fakeProtocol({ sessionExists: async () => true, getChainStep: async () => 40 });
+    const quiet = fakeAxios({ '/api/fetch-uploaded-sks/': () => ({ stickId: STICK_ID, partyId, members: { [USER]: { exists: true } }, step: 40 }) });
+    assert.equal((await handlers(quiet, intact).getStickId([], [OTHER], false, 'multi')).stickId, STICK_ID);
+});
+
+test('refreshIdentityKey posts whatever the native library returns, signed prekey included', async () => {
+    const rotation = { id: 3, public: 'p', cipher: 'c', salt: 's', timestamp: '1', signedPreKey: { id: 9, public: 'q', signature: 'g', cipher: 'c2', salt: 's2', timestamp: '1' } };
+    const protocol = fakeProtocol({ refreshIdentityKey: async () => rotation });
+    const axios = fakeAxios({ '/api/update-active-ik/': () => ({}) });
+    await handlers(axios, protocol).refreshIdentityKey();
+    assert.deepEqual(axios.calls[0].body, rotation);
+    assert.deepEqual(protocol.log, ['commitIdentityKeyRotation'], 'activated locally only after the server accepted');
+    // A refused upload leaves the device on its current keys: nothing is committed.
+    const refusing = fakeAxios({ '/api/update-active-ik/': () => new Error('409') });
+    const untouched = fakeProtocol({ refreshIdentityKey: async () => rotation });
+    await assert.rejects(handlers(refusing, untouched).refreshIdentityKey());
+    assert.deepEqual(untouched.log, []);
 });

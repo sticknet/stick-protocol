@@ -32,7 +32,11 @@ export type StickProtocol = {
     ratchetChain: (userId: string, stickId: string, steps: number) => Promise<void>;
     refreshSignedPreKey: () => Promise<any>;
     refreshIdentityKey: () => Promise<any>;
-    initStandardGroupSession: (oneTimeId: string, stickId: string, senderKey: string) => Promise<void>;
+    /** Activates the identity key and signed prekey the last `refreshIdentityKey` prepared, after the server accepted them. */
+    commitIdentityKeyRotation: () => Promise<boolean | void>;
+    initStandardGroupSession: (oneTimeId: string, stickId: string, senderKey: string, identityKeyId?: number | null) => Promise<void>;
+    /** The identity public key (base64) of the other side of the pairwise session with `oneTimeId`, or null when there is none. */
+    getRemoteIdentityKey?: (oneTimeId: string) => Promise<string | null>;
 };
 
 export type StickProtocolHandlersData = {
@@ -74,6 +78,35 @@ export class StickProtocolHandlersError extends Error {
         this.endpoint = endpoint;
         this.field = field;
     }
+}
+
+/**
+ * The recipient's identity key id a standard-key fetch names for `oneTimeId` (`identityKeyIds`, server library 1.4.0),
+ * or null when the server did not say: the key was uploaded without one and opens with the active identity key.
+ */
+function identityKeyIdOf(data: any, oneTimeId: string): number | null {
+    const ids = data.identityKeyIds;
+    if (ids === undefined) return null; // a server before library 1.4.0: the key opens with the active identity key
+    // Present, so the server is current: the map must be an object naming every key asked for, with null or a key id.
+    const map = expectObject('fetch-standard-sks', ids, 'identityKeyIds');
+    if (!(oneTimeId in map)) throw new StickProtocolHandlersError('fetch-standard-sks', `identityKeyIds.${oneTimeId}`, 'an entry for every key fetched');
+    const id = map[oneTimeId];
+    if (id === null) return null;
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) {
+        throw new StickProtocolHandlersError('fetch-standard-sks', `identityKeyIds.${oneTimeId}`, 'null or a non-negative integer key id');
+    }
+    return id;
+}
+
+/**
+ * A fetched standard sender key, or null when there is none to install: the server answers null for a key nobody
+ * uploaded and an empty string for one it already handed out (it blanks the stored key on the first fetch), so a
+ * repeated fetch after a lost response must not be read as a malformed answer.
+ */
+function fetchedStandardKey(senderKeys: Record<string, any>, oneTimeId: string): string | null {
+    const value = senderKeys[oneTimeId];
+    if (value == null || value === '') return null;
+    return expectString('fetch-standard-sks', value, `senderKeys.${oneTimeId}`);
 }
 
 function isObject(value: unknown): value is Record<string, any> {
@@ -213,9 +246,24 @@ export default class StickProtocolHandlers {
 
         const res = await this.post('/api/fetch-uploaded-sks/', body);
         const data = expectObject('fetch-uploaded-sks', res.data, 'response');
-        const stickId = expectString('fetch-uploaded-sks', data.stickId, 'stickId');
+        let stickId = expectString('fetch-uploaded-sks', data.stickId, 'stickId');
         const partyId = data.partyId;
         const usersId = data.bundlesToFetch === undefined ? [] : expectStringArray('fetch-uploaded-sks', data.bundlesToFetch, 'bundlesToFetch');
+
+        // The server holds this device's sender key for the chain, but the device has no local session for it: the
+        // key could not be re-established at login (its PreKey was pruned, or it did not decrypt). The device cannot
+        // encrypt on that chain, so it starts the next one for every member, as the server does when a chain
+        // expires. Members keep the old chain's keys for the messages already on it.
+        const members = isObject(data.members) ? data.members : {};
+        const own = members[userId];
+        if (isObject(own) && own.exists === true && typeof partyId === 'string' && stickId.length > partyId.length
+            && !(await this.StickProtocol.sessionExists(userId, stickId))) {
+            const chainId = Number(stickId.slice(partyId.length));
+            if (!Number.isInteger(chainId)) throw new StickProtocolHandlersError('fetch-uploaded-sks', 'stickId', 'a party id followed by a chain number');
+            stickId = partyId + String(chainId + 1);
+            await this.uploadSenderKeys(stickId, Object.keys(members));
+            return { partyId, stickId, groupsIds, connectionsIds };
+        }
 
         if (usersId.length > 0) {
             await this.uploadSenderKeys(stickId, usersId);
@@ -425,12 +473,30 @@ export default class StickProtocolHandlers {
     async fetchStandardSenderKey(stickId: string, groupId: string, oneTimeId: string) {
         const keysToFetch = [oneTimeId];
         const response = await this.post('/api/fetch-standard-sks/', { stickId, keysToFetch, groupId });
-        const senderKeys = expectObject('fetch-standard-sks', expectObject('fetch-standard-sks', response.data, 'response').senderKeys, 'senderKeys');
+        const data = expectObject('fetch-standard-sks', response.data, 'response');
+        const senderKeys = expectObject('fetch-standard-sks', data.senderKeys, 'senderKeys');
 
-        if (senderKeys[oneTimeId] != null) {
-            const senderKey = expectString('fetch-standard-sks', senderKeys[oneTimeId], `senderKeys.${oneTimeId}`);
-            await this.StickProtocol.initStandardGroupSession(oneTimeId, stickId, senderKey);
+        const senderKey = fetchedStandardKey(senderKeys, oneTimeId);
+        if (senderKey !== null) {
+            await this.StickProtocol.initStandardGroupSession(oneTimeId, stickId, senderKey, identityKeyIdOf(data, oneTimeId));
         }
+    }
+
+    /**
+     * The value a standard-session sender key is uploaded as: the sealed key with the recipient's identity public
+     * key the pairwise session was built against, when the native library can read it from the session record
+     * (server library 1.4.0 resolves it to the recipient's identity key id and hands it back with the key, so a
+     * recipient that rotated meanwhile opens the key with the right identity key); otherwise the bare key.
+     */
+    private async standardKeyUpload(oneTimeId: string, stickId: string): Promise<string | { key: string; identityKeyPublic: string }> {
+        // The native library answers null when it could not encrypt the key to the member.
+        const key = expectString('getSenderKey', await this.StickProtocol.getSenderKey(this.userOneTimeId, oneTimeId, stickId, false), 'sender key');
+        let identityKeyPublic: unknown = null;
+        if (this.StickProtocol.getRemoteIdentityKey) {
+            // A failure to read the session record must not stop the upload: the bare key is what was always sent.
+            try { identityKeyPublic = await this.StickProtocol.getRemoteIdentityKey(oneTimeId); } catch { identityKeyPublic = null; }
+        }
+        return typeof identityKeyPublic === 'string' && identityKeyPublic ? { key, identityKeyPublic } : key;
     }
 
     async checkStandardSessionKeys(groupId: string, stickId: string, members: Array<{ id: string; oneTimeId: string }>) {
@@ -450,12 +516,13 @@ export default class StickProtocolHandlers {
 
         if (keysToFetch.length > 0) {
             const response = await this.post('/api/fetch-standard-sks/', { stickId, keysToFetch, groupId });
-            const senderKeys = expectObject('fetch-standard-sks', expectObject('fetch-standard-sks', response.data, 'response').senderKeys, 'senderKeys');
+            const data = expectObject('fetch-standard-sks', response.data, 'response');
+            const senderKeys = expectObject('fetch-standard-sks', data.senderKeys, 'senderKeys');
 
             for (const keyToFetch of keysToFetch) {
-                if (senderKeys[keyToFetch] != null) {
-                    const senderKey = expectString('fetch-standard-sks', senderKeys[keyToFetch], `senderKeys.${keyToFetch}`);
-                    await this.StickProtocol.initStandardGroupSession(keyToFetch, stickId, senderKey);
+                const senderKey = fetchedStandardKey(senderKeys, keyToFetch);
+                if (senderKey !== null) {
+                    await this.StickProtocol.initStandardGroupSession(keyToFetch, stickId, senderKey, identityKeyIdOf(data, keyToFetch));
                 }
             }
         }
@@ -467,8 +534,7 @@ export default class StickProtocolHandlers {
             if (member.id !== this.userId) {
                 const entry = uploaded[member.oneTimeId];
                 if (!isObject(entry) || !entry.exists) {
-                    // The native library answers null when it could not encrypt the key to the member.
-                    keysToUpload[member.oneTimeId] = expectString('getSenderKey', await this.StickProtocol.getSenderKey(this.userOneTimeId, member.oneTimeId, stickId, false), 'sender key');
+                    keysToUpload[member.oneTimeId] = await this.standardKeyUpload(member.oneTimeId, stickId);
                 }
             }
         }
@@ -485,10 +551,16 @@ export default class StickProtocolHandlers {
         }
     }
 
+    /**
+     * Rotates the identity key when it is old enough. The native library prepares the new identity key and the
+     * signed prekey it signed without activating them; the server activates both in one transaction, and only then
+     * are they activated here (`commitIdentityKeyRotation`). A failed upload leaves the device on its current keys.
+     */
     async refreshIdentityKey() {
         const result = await this.StickProtocol.refreshIdentityKey();
         if (result) {
             await this.post('/api/update-active-ik/', result);
+            await this.StickProtocol.commitIdentityKeyRotation();
         }
     }
 

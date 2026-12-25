@@ -5,6 +5,26 @@
 Client-side part of the fixes that followed the external security audit (revision 1.2)
 of the Stick protocol.
 
+Identity keys by id instead of a process-wide swap (companion review R13, R14; todo T5).
+
+Changed
+- `decryptStickyKey` and `initStandardGroupSession` (new overload taking the identity key id the sender sealed
+  the key to) decrypt with a protocol store bound to that identity key (`MyProtocolStore(context, identityKeyId)`),
+  so nothing global changes and a rotation or another decryption running at the same time is unaffected. The
+  active identity key used to be swapped for the duration of the call; `swapIdentityKey`,
+  `IdentityKeyUtil.useIdentityKey` and `useActiveIdentityKey` are gone, `IdentityKeyUtil.getIdentityKeyPair(context,
+  keyId)` reads a key by id.
+- `refreshIdentityKey` prepares the new identity key and the signed prekey it signs without activating them
+  and returns both (the signed prekey under `signedPreKey`); the server activates them in one transaction, and
+  `commitIdentityKeyRotation()` activates them on the device afterwards. A failed upload leaves the device on its
+  current keys, and the next call discards the pair and prepares a fresh one; before, the new key went active
+  locally first and a failed upload left the device one key ahead of the server.
+
+Added
+- `getRemoteIdentityKey(oneTimeId)`: the identity public key the pairwise session with `oneTimeId` was built
+  against, which a standard-session sender key upload sends (`identity_key_public`) so a recipient that rotated
+  meanwhile opens the key with the right identity key.
+
 Key backup format v2 (server/KEY_BACKUP.md; audit X1 and X2, companion review R3 and R6).
 Every private key this library stores on the server is now sealed with AES-256-GCM under one
 key encryption key per account (Argon2id over the password and an account backup salt, then

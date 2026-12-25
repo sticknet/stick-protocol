@@ -37,9 +37,22 @@ public class MyIdentityKeyStore implements IdentityKeyStore {
 
     private static final Object LOCK = new Object();
     private final Context context;
+    /** When set, the identity key this store serves instead of the active one; see {@link #getIdentityKeyPair()}. */
+    private final Integer identityKeyId;
 
     public MyIdentityKeyStore(Context context) {
+        this(context, null);
+    }
+
+    /**
+     * A store bound to the identity key {@code identityKeyId}: what a pairwise decryption of a message that was
+     * encrypted to an older identity key of this account needs. Nothing global changes, so a rotation or another
+     * decryption running at the same time is unaffected; before 1.4.0 the active key was swapped process-wide
+     * for the duration of the call. `null` binds to the active key.
+     */
+    public MyIdentityKeyStore(Context context, Integer identityKeyId) {
         this.context = context;
+        this.identityKeyId = identityKeyId;
     }
 
 
@@ -47,7 +60,10 @@ public class MyIdentityKeyStore implements IdentityKeyStore {
 
     @Override
     public IdentityKeyPair getIdentityKeyPair() {
-        return IdentityKeyUtil.getIdentityKeyPair(context);
+        if (identityKeyId == null) return IdentityKeyUtil.getIdentityKeyPair(context);
+        IdentityKeyPair bound = IdentityKeyUtil.getIdentityKeyPair(context, identityKeyId);
+        if (bound == null) throw new IllegalStateException("identity key " + identityKeyId + " is not stored");
+        return bound;
     }
 
 

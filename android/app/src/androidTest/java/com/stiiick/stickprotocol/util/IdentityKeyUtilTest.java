@@ -87,18 +87,18 @@ public class IdentityKeyUtilTest {
     }
 
     @Test
-    public void temporaryUseOfAnOlderKeyAndBack() {
+    public void anOlderKeyIsReadByIdWhileTheActiveOneStaysActive() {
         IdentityKeyUtil.generateIdentityKeys(context);
         int first = Preferences.getActiveIdentityKeyId(context);
         byte[] firstPublic = IdentityKeyUtil.getIdentityKey(context).serialize();
         IdentityKeyUtil.generateIdentityKeys(context);
         byte[] secondPublic = IdentityKeyUtil.getIdentityKey(context).serialize();
 
-        assertTrue(IdentityKeyUtil.useIdentityKey(context, first));
-        assertArrayEquals(firstPublic, IdentityKeyUtil.getIdentityKey(context).serialize());
-        IdentityKeyUtil.useActiveIdentityKey(context);
+        // Since 1.4.0 an older key is selected by id for the store that needs it; nothing global changes.
+        assertArrayEquals(firstPublic, IdentityKeyUtil.getIdentityKeyPair(context, first).getPublicKey().serialize());
         assertArrayEquals(secondPublic, IdentityKeyUtil.getIdentityKey(context).serialize());
-        assertFalse(IdentityKeyUtil.useIdentityKey(context, 999));
+        assertEquals(Preferences.getActiveIdentityKeyId(context), first + 1);
+        assertNull(IdentityKeyUtil.getIdentityKeyPair(context, 999));
     }
 
     @Test
