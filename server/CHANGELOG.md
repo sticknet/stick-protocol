@@ -1,12 +1,24 @@
 # Changelog
 
-## 1.4.0 (unreleased)
+## 1.4.0
 
-Server side of the fixes to the password-protected key backup that followed the external security audit
-(revision 1.2, findings X1 and X2; companion review R3 and R6). The backup format moves from one unauthenticated
-AES-CBC cipher per key under its own Argon2id derivation to one Argon2id derivation per account, AES-256-GCM per
-key with the slot bound in the associated data, and a verified restore. The server stores both formats; the
-contract clients implement is in `KEY_BACKUP.md`.
+Server side of the two protocol-level fixes that followed the external security audit (revision 1.2), with the
+clients to follow in one release. One migration (`0015`, two nullable columns on `IdentityKey`); every new request
+field is optional and every new response field additive, so clients on 1.3.x keep working unchanged.
+
+- Key backup format v2 (findings X1 and X2; companion review R3 and R6): from one unauthenticated AES-CBC cipher
+  per key under its own Argon2id derivation to one Argon2id derivation per account, AES-256-GCM per key with the
+  slot bound in the associated data, and a verified restore. The server stores both formats, moves an account to
+  v2 under its current password, and reports what remains on v1. Contract in `KEY_BACKUP.md`.
+- Identity keys (finding A1; companion review R1, R13, R14; todo T5): a rotation uploads the new identity key
+  with the signed prekey it signed, activated together; standard-session sender keys name the recipient's identity
+  key like sticky ones always did; a rotated key is chained to the one it replaced by that key's signature, bundles
+  carry the chain, and a receiver can fetch it; an `identity_mode` value tells the clients whether an unverified
+  identity change is accepted, shown or blocked. Contract in `IDENTITY_CHAIN.md`.
+- Bundles are read under the target user's row lock, so a fetch never pairs an identity key with a signed prekey
+  from another rotation, and two fetches never receive the same PreKey.
+- The key writers and both re-encryption calls refuse material in no known format, key ids are canonical, and the
+  library has its own test run (`python runtests.py` from `server/`, 62 tests).
 
 Added
 - `StickProtocol.upgrade_key_ciphers(data, user)`: moves every stored private-key cipher of an account to format
