@@ -13,9 +13,13 @@ Added
   follows the identity mode: `off` accepts silently, `warn` (the default) calls `onIdentityChanged(userId,
   status)` and continues, `enforce` calls it and refuses the operation with `IdentityChangedError`. The mode is
   given at construction (`identityMode`) or set with `setIdentityMode` from the server's `identityMode` setting.
-- After a sticky sender key is installed, and after standard keys are exchanged, `resolvePendingIdentityChanges`
-  fetches the chain (`fetch-ik-chain/`) of every contact whose message arrived under a key other than the one on
-  record and lets the library judge it; a change is reported through `onIdentityChanged`, never thrown.
+- On every receive path (`canDecrypt`, `fetchStandardSenderKey` with an optional `userId`,
+  `checkStandardSessionKeys`) `resolvePendingIdentityChanges` fetches the chain (`fetch-ik-chain/`, with the
+  session id) of every contact whose message arrived under a key other than the one on record and lets the
+  library judge it; a change is reported through `onIdentityChanged`, never thrown, and a failed fetch never fails
+  the message. Before `checkStandardSessionKeys` seals this device's sender key to anyone, pending keys and the
+  one-time sessions the other side opened are judged against the user's record and chain; in mode `enforce` a
+  changed member refuses the operation before any upload. The `StickProtocol` type requires `trustedIdentity`.
   `acceptIdentity(userId)` records the user's acceptance of a new identity; `safetyNumber(userId)` hands this account's own
   chain to the library's `safetyNumber`, which returns the 60 digits once it has checked the chain against the
   device's keys;

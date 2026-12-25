@@ -95,10 +95,16 @@ record and makes the decision (`trustIdentity`); the handlers decide where to as
   no chain (`invalid`). A standard session, addressed by the member's one-time id, is pinned under that address
   too, so a message under another key is judged against the user's identity.
 - A message that arrives under a key other than the one on record is decrypted and the key recorded as pending;
-  after a sender key is installed (`canDecrypt`) or standard keys are exchanged (`checkStandardSessionKeys`) the
-  handlers fetch each pending contact's chain and let the library judge it (`resolvePendingIdentityChanges`,
-  which the integrator may also call; a record under a one-time id is resolved through the map from one-time ids
-  to user ids the caller passes, and waits otherwise).
+  on every receive path (`canDecrypt`, `fetchStandardSenderKey`, `checkStandardSessionKeys`) the handlers fetch
+  each pending contact's chain, with the session id so a participant the caller is not otherwise connected to can
+  be asked about, and let the library judge it (`resolvePendingIdentityChanges`, which the integrator may also
+  call; a record under a one-time id is resolved through the map from one-time ids to user ids the caller passes,
+  asked for as a user once otherwise, and left for a later call). A failed fetch never fails the message.
+- Before this device's standard sender key is sealed to the members of a group (`checkStandardSessionKeys`), the
+  pending keys are judged and every one-time session the other side opened (its prekey message arrived first, so
+  the address was pinned by trust on first use) is checked against the user's record, and against the user's
+  chain when the two disagree. In mode `enforce` a member whose verdict is `changed` or `invalid` refuses the
+  whole operation before anything is uploaded; it proceeds once the user accepted or the member's chain vouches.
 
 The outcome `changed` (the chain does not reach the key the device trusts: a reinstall, a rotation by a device on
 an older release, or an attack) and `invalid` (a chain that does not verify) follow the identity mode the server
