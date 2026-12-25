@@ -127,6 +127,24 @@ test('canDecrypt clears the pending flag on every outcome except a genuinely pen
     answer = { partyExists: true, senderKey: { identityKeyId: 'three' } };
     await assert.rejects(run, (error: any) => error instanceof StickProtocolHandlersError && /senderKey\.key/.test(error.message));
     assert.equal(flags[STICK_ID + OTHER], false);
+
+    // Only an absent or null senderKey means pending: other falsy values, a non-object, or a partyExists that is not
+    // a boolean are typed errors, and none of them leaves the flag set.
+    for (const bad of [
+        { partyExists: true, senderKey: '' },
+        { partyExists: true, senderKey: false },
+        { partyExists: true, senderKey: 'k' },
+        { partyExists: 'true', senderKey: null },
+        { senderKey: null },
+        {},
+    ]) {
+        answer = bad;
+        await assert.rejects(run, (error: any) => error instanceof StickProtocolHandlersError && error.endpoint === 'fetch-sk');
+        assert.equal(flags[STICK_ID + OTHER], false, JSON.stringify(bad));
+    }
+    answer = { partyExists: true, senderKey: null };
+    assert.deepEqual(await run(), { canDecrypt: false, partyExists: true });
+    assert.equal(flags[STICK_ID + OTHER], true, 'null is pending');
 });
 
 test('own sender key is re-established with the stick id attached', async () => {
@@ -135,8 +153,32 @@ test('own sender key is re-established with the stick id attached', async () => 
     const axios = fakeAxios({ '/api/fetch-sk/': () => ({ partyExists: true, senderKey: { id: 7, key: 'k', identityKeyId: 3, step: 4 } }) });
     const sph = handlers(axios, protocol);
     assert.deepEqual(await sph.canDecrypt('post', STICK_ID, USER, flags, () => {}, () => {}), { canDecrypt: true, partyExists: true });
-    assert.equal(protocol.received.stickId, STICK_ID);
-    assert.equal(protocol.received.step, 4);
+    assert.deepEqual(protocol.received, { id: 7, key: 'k', identityKeyId: 3, step: 4, stickId: STICK_ID }, 'only what the native library reads');
+});
+
+test('own sender key without the chain fields the native library restores from is a typed error', async () => {
+    const protocol = fakeProtocol({ reinitMyStickySession: async () => { protocol.log.push('reinitMyStickySession'); return true; } });
+    let answer: any;
+    const axios = fakeAxios({ '/api/fetch-sk/': () => answer });
+    const sph = handlers(axios, protocol);
+    for (const [senderKey, field] of [
+        [{ key: 'k', identityKeyId: 3, step: 4 }, 'senderKey.id'],
+        [{ id: 7, key: 'k', identityKeyId: 3 }, 'senderKey.step'],
+        [{ id: '7', key: 'k', identityKeyId: 3, step: 4 }, 'senderKey.id'],
+    ] as const) {
+        const flags: { [key: string]: boolean } = {};
+        answer = { partyExists: true, senderKey };
+        await assert.rejects(
+            () => sph.canDecrypt('post', STICK_ID, USER, flags, () => {}, () => {}),
+            (e: any) => e instanceof StickProtocolHandlersError && e.field === field
+        );
+        assert.equal(flags[STICK_ID + USER], false);
+    }
+    assert.ok(!protocol.log.includes('reinitMyStickySession'), 'the native library is not called with a malformed key');
+    // Another member's key has no chain fields and is installed as before.
+    answer = { partyExists: true, senderKey: { key: 'k', identityKeyId: 3 } };
+    assert.deepEqual(await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {}), { canDecrypt: true, partyExists: true });
+    assert.ok(protocol.log.includes('initStickySession'));
 });
 
 test('malformed server responses are reported as typed errors', async () => {
@@ -189,6 +231,20 @@ test('a native result that is not a key is a typed error and nothing is uploaded
     await assert.rejects(() => sph.uploadSenderKeys(STICK_ID, [USER]), (e: any) => e instanceof StickProtocolHandlersError && e.endpoint === 'createStickySession');
     assert.equal(axios.calls.filter((c) => c.url.endsWith('/api/upload-sks/')).length, 0);
     await assert.rejects(() => sph.fetchStandardSenderKey(STICK_ID, 'g', 'otid2'), (e: any) => e instanceof StickProtocolHandlersError && e.endpoint === 'fetch-standard-sks');
+});
+
+test('a standard sender key the native library could not produce is a typed error and nothing is uploaded', async () => {
+    const axios = fakeAxios({
+        '/api/fetch-standard-sks/': () => ({ senderKeys: {} }),
+        '/api/fetch-uploaded-sks/': () => ({ members: { otid2: { exists: false } } }),
+        '/api/upload-standard-sks/': () => ({}),
+    });
+    const sph = handlers(axios, fakeProtocol({ pairwiseSessionExists: async () => true, getSenderKey: async () => null }));
+    await assert.rejects(
+        () => sph.checkStandardSessionKeys('g', 'g', [{ id: OTHER, oneTimeId: 'otid2' }]),
+        (e: any) => e instanceof StickProtocolHandlersError && e.endpoint === 'getSenderKey'
+    );
+    assert.equal(axios.calls.filter((c) => c.url.endsWith('/api/upload-standard-sks/')).length, 0);
 });
 
 test('getActiveStickId reports a missing session instead of throwing', async () => {

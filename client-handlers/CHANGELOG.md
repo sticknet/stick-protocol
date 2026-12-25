@@ -29,6 +29,12 @@ Changed
   typed error and nothing is uploaded.
 - `uploadPendingKey` with a one-time id makes no request (before, it fetched a bundle for an id
   the server cannot resolve).
+- `fetch-sk` answers are checked in full before they are acted on: `partyExists` must be a
+  boolean, a `senderKey` that is present must be an object (only absent or null means pending,
+  so a malformed answer no longer leaves the pending flag set), and the caller's own key must
+  carry the numeric `id` and `step` the native library restores the chain from; only those
+  fields are passed to it. The standard sender keys `checkStandardSessionKeys` uploads must be
+  strings from the native library.
 - `TDecryptionSenderKey.ofUser`/`forUser` (were misspelt).
 - The package builds: `main` and `types` point into `dist/`, a `build` script, `prepublishOnly`,
   `files`, declarations on, repository URLs corrected (H7).

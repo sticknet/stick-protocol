@@ -44,7 +44,7 @@ documents, instead of failing later on an undefined value. A result of the nativ
 | `upload-sk/` | POST | `uploadPendingKey` | `preKeyId`, `identityKeyId`, `key`, `stickId`, `forUser` | — |
 | `fetch-sk/` | POST | `canDecrypt` | `stickId`, `memberId`, `isInvitation` | `partyExists`, `senderKey` (`key`, `identityKeyId`, and for the owner `id`, `step`) |
 | `upload-pre-keys/` | POST | `refillPreKeys` | `preKeys`, `nextPreKeyId` | — |
-| `get-active-stick-id/` | POST | `getActiveStickId` | `partyId` | `stickId`, `step`; 404 when the caller has no session for the party |
+| `get-active-stick-id/` | POST | `getActiveStickId` | `partyId` | `stickId`, `step`; 404 when the caller has no session for the party (see below) |
 | `fetch-standard-sks/` | POST | `fetchStandardSenderKey`, `checkStandardSessionKeys` | `stickId`, `keysToFetch`, `groupId` | `senderKeys` (by one-time id) |
 | `upload-standard-sks/` | POST | `checkStandardSessionKeys` | `stickId`, `keysToUpload` | — |
 | `update-active-spk/`, `update-active-ik/` | POST | `refreshSignedPreKey`, `refreshIdentityKey` | the key the native library returns | — |
@@ -61,12 +61,22 @@ group), `multi` (a set of groups and connections; with `isProfile`, the caller's
 request objects (`keys`, `keysToUpload`), so they must survive the integrator's casing conversion: lower-case ids
 such as UUIDs do.
 
+## A party the caller has no session for
+
+`getActiveStickId(partyId)` returns `{ exists, stickId, step }`. `exists` is false when the server holds no sticky
+session of the caller for that party; `stickId` is null then. The session is created by `getStickId` for the
+party (for a group, `getStickId([groupId], null, false, 'group')`): the server chooses the stick id and names the
+members who lack the caller's sender key, the caller included, and the handlers upload it to each of them.
+`uploadSenderKeys(stickId, usersId)` on its own does not choose a stick id; it distributes the key of a session
+whose id was chosen that way to `usersId`.
+
 ## Pending sender keys
 
 `canDecrypt` takes the integrator's `fetchingSenderKeys` map, keyed by `stickId + memberId`. The flag is set when the
 server answers that the key is pending (the owner has been asked to upload it) and stays set until the owner's
 upload arrives; the integrator's listener for that event calls `senderKeyReceived(fetchingSenderKeys, stickId,
-memberId)` before calling `canDecrypt` again. Every other outcome, including a failed request, clears the flag.
+memberId)` before calling `canDecrypt` again. Every other outcome, including a failed request and a malformed
+answer, clears the flag; only an absent or null `senderKey` in an answer with `partyExists: true` means pending.
 
 ## Identifying members
 

@@ -54,11 +54,6 @@ export type TFetchedSenderKey = {
     step?: number;
 };
 
-interface FetchSKResponse {
-    partyExists: boolean;
-    senderKey?: TFetchedSenderKey;
-}
-
 /** A party member as `getStickId` accepts it: an object with an id, or the id itself. */
 export type MemberRef = { id: string } | string;
 
@@ -104,6 +99,11 @@ function expectStringArray(endpoint: string, value: unknown, field: string): str
 
 function expectNumber(endpoint: string, value: unknown, field: string): number {
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new StickProtocolHandlersError(endpoint, field, 'a number');
+    return value;
+}
+
+function expectBoolean(endpoint: string, value: unknown, field: string): boolean {
+    if (typeof value !== 'boolean') throw new StickProtocolHandlersError(endpoint, field, 'a boolean');
     return value;
 }
 
@@ -272,7 +272,8 @@ export default class StickProtocolHandlers {
      * by `stickId + memberId`. The flag is set when the server answers that the key is pending and stays set until
      * the owner's upload arrives; the integrator's listener for that event must call `senderKeyReceived` (or clear
      * the entry) before calling this method again. Every other outcome clears the flag here, including a thrown
-     * request error, so a failed request never leaves a session marked pending for good.
+     * request error and a malformed answer, so a failed request never leaves a session marked pending for good.
+     * Only a `senderKey` that is absent or null means pending; any other value must be the key.
      */
     async canDecrypt(
         entityId: string,
@@ -301,23 +302,25 @@ export default class StickProtocolHandlers {
         }
 
         fetchingSenderKeys[flag] = true;
-        let data: FetchSKResponse;
+        let partyExists: boolean;
+        let senderKey: Record<string, any> | null;
         try {
             const body = { stickId, memberId, isInvitation: `${entityId}`.includes('invitation') };
             const response = await this.post('/api/fetch-sk/', body);
-            data = { partyExists: true, ...expectObject('fetch-sk', response.data, 'response') };
+            const data = expectObject('fetch-sk', response.data, 'response');
+            partyExists = expectBoolean('fetch-sk', data.partyExists, 'partyExists');
+            senderKey = data.senderKey == null ? null : expectObject('fetch-sk', data.senderKey, 'senderKey');
         } catch (error) {
             fetchingSenderKeys[flag] = false;
             throw error;
         }
 
-        if (!data.partyExists) {
+        if (!partyExists) {
             fetchingSenderKeys[flag] = false;
             return { canDecrypt: false, partyExists: false };
         }
 
-        const senderKey = data.senderKey;
-        if (!senderKey) {
+        if (senderKey === null) {
             // The owner has been asked for the key; the flag stays set until it arrives.
             pendingCallback();
             return { canDecrypt: false, partyExists: true };
@@ -329,7 +332,12 @@ export default class StickProtocolHandlers {
         if (memberId !== this.userId) {
             await this.StickProtocol.initStickySession(memberId, stickId, key, identityKeyId);
         } else {
-            await this.StickProtocol.reinitMyStickySession(this.userId, { ...senderKey, stickId });
+            // The caller's own key: the native library restores the chain from `id` and `step` as well, and reads
+            // both without checking, so they are checked here. Only the fields it reads are passed on.
+            const id = expectNumber('fetch-sk', senderKey.id, 'senderKey.id');
+            const step = expectNumber('fetch-sk', senderKey.step, 'senderKey.step');
+            const ownKey: TFetchedSenderKey & { stickId: string } = { id, key, identityKeyId, step, stickId };
+            await this.StickProtocol.reinitMyStickySession(this.userId, ownKey);
         }
         successCallback();
         return { canDecrypt: true, partyExists: true };
@@ -391,9 +399,11 @@ export default class StickProtocolHandlers {
     }
 
     /**
-     * The active sticky session of a party and its chain step. `exists` is false when the server holds no sticky
-     * session of the caller for that party (it answers 404 since server library 1.3.1); the caller then creates
-     * one with `uploadSenderKeys` first.
+     * The active sticky session of a party the caller already has one for, and its chain step. `exists` is false
+     * when the server holds no sticky session of the caller for that party (it answers 404 since server library
+     * 1.3.1). The caller then gets a session through `getStickId` for the party (a group: `getStickId([groupId],
+     * null, false, 'group')`), which has the server choose the stick id and uploads the caller's sender key to
+     * every member who lacks it; `uploadSenderKeys` alone needs a stick id that was chosen that way.
      */
     async getActiveStickId(partyId: string): Promise<{ exists: boolean; stickId: string | null; step: number }> {
         let res;
@@ -457,7 +467,8 @@ export default class StickProtocolHandlers {
             if (member.id !== this.userId) {
                 const entry = uploaded[member.oneTimeId];
                 if (!isObject(entry) || !entry.exists) {
-                    keysToUpload[member.oneTimeId] = await this.StickProtocol.getSenderKey(this.userOneTimeId, member.oneTimeId, stickId, false);
+                    // The native library answers null when it could not encrypt the key to the member.
+                    keysToUpload[member.oneTimeId] = expectString('getSenderKey', await this.StickProtocol.getSenderKey(this.userOneTimeId, member.oneTimeId, stickId, false), 'sender key');
                 }
             }
         }
