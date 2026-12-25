@@ -198,8 +198,11 @@ public class KeyBackupTest {
         assertEquals(Base64.encodeBytes(salt), Preferences.getBackupSalt(context));
         assertEquals(KeyBackup.PARAMETER_SET_32MIB, Preferences.getBackupParameterSet(context));
 
-        // The upgrade body: every row v2 under the account's salt, each decryptable and bound to its slot.
+        // The upgrade body: every row v2 under the account's salt, each decryptable and bound to its slot. The flag
+        // stays until the app reports the server accepted the upload.
         JSONObject upgrade = stickProtocol.upgradeKeyCiphers(bundle, password, null);
+        assertTrue(stickProtocol.needsBackupUpgrade());
+        stickProtocol.backupUpgradeDone();
         assertFalse(stickProtocol.needsBackupUpgrade());
         for (String group : new String[]{"preKeys", "signedPreKeys", "identityKeys"}) {
             JSONArray rows = upgrade.getJSONArray(group);
@@ -260,11 +263,17 @@ public class KeyBackupTest {
             fail("re-encrypted under a wrong current password");
         } catch (Exception expected) {
         }
-        // New keys this device writes from now on are v2 under the remembered salt.
+        // New keys this device writes from now on are v2 under the remembered salt, but under the password the
+        // device still holds (the old one until the server accepted the change): the kek derived for the new
+        // password during the change must not be reused for them.
         JSONArray fresh = stickProtocol.generatePreKeys(100, 2);
         assertEquals(2, KeyBackup.formatOf(fresh.getJSONObject(0).getString("cipher")));
         assertEquals(newSalt, fresh.getJSONObject(0).getString("salt"));
         assertNotEquals(fresh.getJSONObject(0).getString("cipher"), fresh.getJSONObject(1).getString("cipher"));
+        byte[] oldKek = KeyBackup.deriveKek(current, b64(newSalt), KeyBackup.parameterSetOf(pkRow.getString("cipher")));
+        MyProtocolStore store = new MyProtocolStore(context);
+        assertArrayEquals(store.loadPreKey(100).getKeyPair().getPrivateKey().serialize(),
+                KeyBackup.open(oldKek, b64(fresh.getJSONObject(0).getString("cipher")), KeyBackup.keyAad(userId, "pk", 100)));
     }
 
     @Test
@@ -284,6 +293,17 @@ public class KeyBackupTest {
         }
         HashMap<String, String> old = stickProtocol.pbEncrypt(secret, password);
         assertArrayEquals(secret, stickProtocol.decryptData(old.get("cipher"), old.get("salt"), "vault"));
+        // A 34-byte plaintext seals to exactly 64 bytes, the v1 length: still read as v2.
+        byte[] sized = KeyBackup.randomBytes(34);
+        HashMap<String, String> sized64 = stickProtocol.encryptData(sized, "vault");
+        assertEquals(64, b64(sized64.get("cipher")).length);
+        assertArrayEquals(sized, stickProtocol.decryptData(sized64.get("cipher"), sized64.get("salt"), "vault"));
+        // A v1 cipher whose IV starts with the v2 marker and a known set falls through to the v1 path. The IV is
+        // public, so forcing those two bytes only garbles the first plaintext block, which pbDecrypt still returns.
+        byte[] forged = b64(old.get("cipher"));
+        forged[0] = 0x02; forged[1] = 0x01;
+        byte[] out = stickProtocol.decryptData(Base64.encodeBytes(forged), old.get("salt"), "vault");
+        assertEquals(secret.length, out.length);
         assertTrue(stickProtocol.unlock());
     }
 }

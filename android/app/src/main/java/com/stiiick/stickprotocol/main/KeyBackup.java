@@ -171,7 +171,12 @@ public final class KeyBackup {
     }
 
     /** The cache key of a derived kek: one entry per distinct salt and parameter set an account's rows carry. */
-    static String cacheKey(byte[] salt, int parameterSet) {
-        return Base64.encodeBytes(salt) + ":" + parameterSet;
+    static String cacheKey(String password, byte[] salt, int parameterSet) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(password.getBytes(StandardCharsets.UTF_8));
+            return Base64.encodeBytes(digest) + ":" + Base64.encodeBytes(salt) + ":" + parameterSet;
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

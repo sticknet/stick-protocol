@@ -348,8 +348,9 @@ enum KeyBackup {
     }
 
     /// The cache key of a derived kek: one entry per distinct salt and parameter set an account's rows carry.
-    static func cacheKey(salt: Data, parameterSet: UInt8) -> String {
-        return salt.base64EncodedString() + ":" + String(parameterSet)
+    static func cacheKey(password: String, salt: Data, parameterSet: UInt8) -> String {
+        let digest = Data(password.utf8).sha256()
+        return digest.base64EncodedString() + ":" + salt.base64EncodedString() + ":" + String(parameterSet)
     }
 }
 

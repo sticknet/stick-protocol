@@ -124,8 +124,9 @@ public class StickProtocol {
     // the Signal stores have no handle on the StickProtocol instance; it exists as soon as one has been constructed.
     private static volatile LiveRecipientCache recipientCache;
     /**
-     * Key encryption keys of backup format v2 (server/KEY_BACKUP.md), one per salt and Argon2id parameter set met
-     * in this process, derived once from the password and kept in memory only: Argon2id at 64 MiB is paid once per
+     * Key encryption keys of backup format v2 (server/KEY_BACKUP.md), one per password, salt and Argon2id
+     * parameter set met in this process (a password change derives the new password's key for a fresh salt, and a
+     * write under the old password must not find it), derived once and kept in memory only: Argon2id at 64 MiB is paid once per
      * unlock, not once per key. Cleared on {@link #resetDatabase()}.
      */
     private static final Map<String, byte[]> KEK_CACHE = new ConcurrentHashMap<>();
@@ -325,7 +326,9 @@ public class StickProtocol {
             return false;
         }
 
-        // Phase 2: publish the account and store the keys.
+        // Phase 2: publish the account and store the keys. A failure here is a storage failure; when there was no
+        // account before, the device is reset so a failed login does not look like a logged-in one.
+        boolean hadAccount = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", null) != null;
         try {
             PreferenceManager.getDefaultSharedPreferences(context).edit().putString("userId", userId).apply();
             HashMap<String, String> serviceMap = new HashMap();
@@ -360,6 +363,7 @@ public class StickProtocol {
             Preferences.setBackupUpgradeNeeded(context, backup.anyV1);
         } catch (Exception e) {
             Log.e(TAG, "reInitialize: keys not stored", e);
+            if (!hadAccount) resetDatabase();
             return false;
         }
 
@@ -453,6 +457,10 @@ public class StickProtocol {
     public int decryptPreKeys(JSONArray preKeys) throws Exception {
         String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
         String password = storedPassword(userId);
+        if (password == null) {
+            Log.e(TAG, "decryptPreKeys: no stored password");
+            return 0;
+        }
         SignalProtocolStore store = new MyProtocolStore(context);
         int stored = 0;
         for (int i = 0; i < preKeys.length(); i++) {
@@ -1191,20 +1199,24 @@ public class StickProtocol {
      * v1 rows ({@link #needsBackupUpgrade()}). `bundle` is the key bundle the login returned; the result has the
      * three arrays with `id`, `cipher` and `salt`, every cipher v2 under the account's one backup salt (the one its
      * v2 rows already carry, or a fresh one), ready for the server's upgrade endpoint together with the login
-     * password hash. Rows already in v2 under that salt are re-sealed too; the result is a complete set.
+     * password hash. Rows already in v2 under that salt are re-sealed too; the result is a complete set. Call
+     * {@link #backupUpgradeDone()} when the server accepted it.
      *
      * @throws Exception when a row does not decrypt or does not belong to its public key; nothing partial is returned.
      */
     public JSONObject upgradeKeyCiphers(JSONObject bundle, String password, ProgressEvent progressEvent) throws Exception {
         String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
-        JSONObject result = resealBundle(bundle, password, userId, accountBackupTarget(password), progressEvent);
-        Preferences.setBackupUpgradeNeeded(context, false);
-        return result;
+        return resealBundle(bundle, password, userId, accountBackupTarget(password), progressEvent);
     }
 
     /** Whether the last login returned a key in backup format v1, so {@link #upgradeKeyCiphers} should run. */
     public boolean needsBackupUpgrade() {
         return Preferences.getBackupUpgradeNeeded(context);
+    }
+
+    /** To be called once the server accepted the upgrade; until then a failed upload is retried, not forgotten. */
+    public void backupUpgradeDone() {
+        Preferences.setBackupUpgradeNeeded(context, false);
     }
 
     private JSONObject resealBundle(JSONObject bundle, String currentPassword, String userId, BackupTarget target, ProgressEvent progressEvent) throws Exception {
@@ -1308,7 +1320,7 @@ public class StickProtocol {
     }
 
     private byte[] kekFor(String password, byte[] salt, int parameterSet) throws Exception {
-        String cacheKey = KeyBackup.cacheKey(salt, parameterSet);
+        String cacheKey = KeyBackup.cacheKey(password, salt, parameterSet);
         byte[] kek = KEK_CACHE.get(cacheKey);
         if (kek == null) {
             kek = KeyBackup.deriveKek(password, salt, parameterSet);
@@ -1402,10 +1414,17 @@ public class StickProtocol {
         String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
         String password = storedPassword(userId);
         byte[] raw = KeyBackup.decode(cipher);
-        if (raw != null && raw.length >= 2 && raw[0] == KeyBackup.VERSION_2 && KeyBackup.isKnownParameterSet(raw[1]) && raw.length != KeyBackup.V1_CIPHER_LENGTH) {
+        if (raw != null && raw.length >= 2 + KeyBackup.NONCE_LENGTH + KeyBackup.TAG_LENGTH && raw[0] == KeyBackup.VERSION_2 && KeyBackup.isKnownParameterSet(raw[1])) {
+            // Looks like v2. A v1 cipher starts with these two bytes once in 32768 times and then fails the tag,
+            // so a failed open falls through to the v1 path; a v2 cipher that fails the tag fails there too.
             byte[] saltBytes = Base64.decode(salt);
-            byte[] kek = kekFor(password, saltBytes, raw[1]);
-            return KeyBackup.open(kek, raw, KeyBackup.dataAad(userId, purpose));
+            if (saltBytes.length == KeyBackup.SALT_LENGTH) {
+                try {
+                    return KeyBackup.open(kekFor(password, saltBytes, raw[1]), raw, KeyBackup.dataAad(userId, purpose));
+                } catch (GeneralSecurityException notV2) {
+                    if (raw.length % 16 != 0) throw notV2;  // cannot be v1 either
+                }
+            }
         }
         return pbDecrypt(cipher, salt, password);
     }

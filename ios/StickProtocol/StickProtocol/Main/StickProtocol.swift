@@ -50,8 +50,9 @@ public class SP {
 
     // MARK: - Key backup format v2 (server/KEY_BACKUP.md)
 
-    /// Key encryption keys, one per salt and Argon2id parameter set met in this process, derived once from the
-    /// password and kept in memory only: Argon2id at 64 MiB is paid once per unlock, not once per key. Cleared on
+    /// Key encryption keys, one per password, salt and Argon2id parameter set met in this process (a password
+    /// change derives the new password's key for a fresh salt, and a write under the old password must not find
+    /// it), derived once and kept in memory only: Argon2id at 64 MiB is paid once per unlock, not once per key. Cleared on
     /// `resetDatabase()`.
     private static var kekCache = [String: Data]()
     private static let kekLock = NSLock()
@@ -64,7 +65,7 @@ public class SP {
     }
 
     private func kek(password: String, salt: Data, parameterSet: UInt8) throws -> Data {
-        let key = KeyBackup.cacheKey(salt: salt, parameterSet: parameterSet)
+        let key = KeyBackup.cacheKey(password: password, salt: salt, parameterSet: parameterSet)
         Self.kekLock.lock()
         let cached = Self.kekCache[key]
         Self.kekLock.unlock()
@@ -168,11 +169,17 @@ public class SP {
     /// Decrypts data written by `encryptData` (v2) or `pbEncrypt` (v1), deciding by the cipher.
     public func decryptData(cipher: String, salt: String, purpose: String) throws -> Data {
         guard let password = storedPassword() else { throw SPError.storage("no stored password") }
-        if let raw = Data(base64Encoded: cipher), raw.count >= 2, raw[raw.startIndex] == KeyBackup.version2,
-           KeyBackup.isKnownParameterSet(raw[raw.startIndex + 1]), raw.count != KeyBackup.v1CipherLength {
-            guard let saltData = Data(base64Encoded: salt) else { throw SPError.malformedInput("salt is not base64") }
-            let kek = try kek(password: password, salt: saltData, parameterSet: raw[raw.startIndex + 1])
-            return try KeyBackup.open(kek: kek, cipher: raw, aad: KeyBackup.dataAad(userId: myUserId, purpose: purpose))
+        if let raw = Data(base64Encoded: cipher), raw.count >= 2 + KeyBackup.nonceLength + KeyBackup.tagLength,
+           raw[raw.startIndex] == KeyBackup.version2, KeyBackup.isKnownParameterSet(raw[raw.startIndex + 1]),
+           let saltData = Data(base64Encoded: salt), saltData.count == KeyBackup.saltLength {
+            // Looks like v2. A v1 cipher starts with these two bytes once in 32768 times and then fails the tag,
+            // so a failed open falls through to the v1 path; a v2 cipher that fails the tag fails there too.
+            do {
+                let kek = try kek(password: password, salt: saltData, parameterSet: raw[raw.startIndex + 1])
+                return try KeyBackup.open(kek: kek, cipher: raw, aad: KeyBackup.dataAad(userId: myUserId, purpose: purpose))
+            } catch SPError.cryptoFailure(let why) where raw.count % 16 == 0 {
+                spLog("decryptData: not v2 (\(why)), trying v1")
+            }
         }
         return try PasswordCrypto.decrypt(cipherBase64: cipher, saltBase64: salt, password: password)
     }
@@ -1182,9 +1189,12 @@ public class SP {
      * @throws SPError when a row does not decrypt or does not belong to its public key; nothing partial is returned.
      */
     public func upgradeKeyCiphers(bundle: [String: Any], password: String, progressEvent: (([String: Any]) -> Void)?) throws -> [String: Any] {
-        let result = try reseal(bundle: bundle, currentPassword: password, target: try accountBackupTarget(password: password), progress: progressEvent)
+        return try reseal(bundle: bundle, currentPassword: password, target: try accountBackupTarget(password: password), progress: progressEvent)
+    }
+
+    /// To be called once the server accepted the upgrade; until then a failed upload is retried, not forgotten.
+    public func backupUpgradeDone() {
         defaults.set(false, forKey: SPDefaultsKey.backupUpgradeNeeded)
-        return result
     }
 
     private func reseal(bundle: [String: Any], currentPassword: String, target: BackupTarget, progress: (([String: Any]) -> Void)?) throws -> [String: Any] {
