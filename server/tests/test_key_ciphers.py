@@ -144,7 +144,8 @@ class TestUpgradeKeyCiphers(TestCase):
     def test_key_ids_are_integers_or_their_decimal_strings_each_listed_once(self):
         self.assertEqual(key_id_of(7), 7)
         self.assertEqual(key_id_of('7'), 7)
-        for bad in (True, False, 1.0, 1.7, '1.0', ' 1', '٣', '', None, [1], {'id': 1}):
+        self.assertEqual(key_id_of('0'), 0)
+        for bad in (True, False, 1.0, 1.7, '1.0', ' 1', '٣', '', None, [1], {'id': 1}, '02', '+1', -1, '-1'):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 key_id_of(bad)
         # A boolean or float id that int() would coerce to a real slot is refused as unusable, not filed under slot 1.

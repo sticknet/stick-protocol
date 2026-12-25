@@ -32,7 +32,9 @@ The previous identity key signs, with XEdDSA as `Curve.calculateSignature` does,
 where the public key is the base64 string uploaded as `public` (the 33-byte serialised key, standard base64, no
 line breaks) and `timestamp` is the decimal digits of the key's unix-millisecond timestamp, exactly the characters
 the server stores and returns in `timestamp` (a client that uploads the timestamp as a JSON number signs its
-decimal digits; nothing else, no sign, no exponent, no leading zeros). The id is in decimal too. A peer rebuilds
+decimal digits; nothing else, no sign, no exponent, no leading zeros). The id is the decimal digits of the stored
+integer, as the server returns it in `id`; the server refuses an upload whose id is spelled otherwise (`"02"`), so
+what a client signs is always what a peer reads back. A peer rebuilds
 the message from the chain entry it received and verifies with the previous entry's public part,
 `Curve.verifySignature`. The server stores the signature and does not verify it: it has no XEdDSA implementation,
 and a server that could forge the chain is exactly what the chain protects against. It does check the shape: 64

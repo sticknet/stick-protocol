@@ -74,16 +74,22 @@ def is_key_salt(salt):
 
 def key_id_of(value):
     """
-    A submitted key id as the server stores it: an integer, or a string of ASCII digits (the clients send the
-    integer the login bundle gave them). Nothing is coerced: a boolean, a float or any other value raises
-    ValueError, because `int()` would quietly turn `True` or `1.7` into id 1 and file a cipher under a slot its
-    associated data does not name.
+    A submitted key id as the server stores it: a non-negative integer, or the string of its decimal digits exactly
+    as the server would return it, no leading zeros (the clients send the integer the login bundle gave them).
+    Nothing is coerced: a boolean, a float, `"02"` or any other value raises ValueError, because `int()` would
+    quietly turn `True`, `1.7` or `"02"` into id 1 or 2, and anything signed or bound to the id as submitted (an
+    identity key chain signature, a v2 cipher's associated data) would then name a spelling the server never
+    stores.
     """
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         raise ValueError('not a key id: %r' % (value,))
-    if isinstance(value, str) and not (value.isascii() and value.isdigit()):
+    if isinstance(value, str):
+        if not (value.isascii() and value.isdigit()) or str(int(value)) != value:
+            raise ValueError('not a key id: %r' % (value,))
+        value = int(value)
+    if value < 0:
         raise ValueError('not a key id: %r' % (value,))
-    return int(value)
+    return value
 
 
 def check_key_material(key):
@@ -923,7 +929,8 @@ class StickProtocol():
     @staticmethod
     def _rotate(model, user, data, fields, resign=False, extra=None):
         """
-        Activates one key under the caller's transaction and user lock. Returns `'created'`, `'reactivated'`
+        Activates one key under the caller's transaction and user lock; `data['id']` must be a key id as `key_id_of`
+        takes it, else ValueError. Returns `'created'`, `'reactivated'`
         (the same key was known but inactive, with no later rotation), `'active'` (a retry of the key in place) or
         `'superseded'` (a retry that arrived after a later rotation; nothing changes). With `resign`, a key known
         under that id with the same public part takes the uploaded signature, cipher, salt and timestamp and
@@ -931,11 +938,12 @@ class StickProtocol():
         are further column values written only when the key is created.
         """
         values = {field: data[field] for field in fields}
-        existing = model.objects.filter(user=user, key_id=data['id']).order_by('-id').first()
+        key_id = key_id_of(data['id'])  # the stored integer; a string is accepted only in its canonical spelling
+        existing = model.objects.filter(user=user, key_id=key_id).order_by('-id').first()
         if existing:
             if existing.public != data['public']:
                 raise KeyIdConflict('%s %s of user %s already exists with another public key'
-                                    % (model.__name__, data['id'], user.pk))
+                                    % (model.__name__, key_id, user.pk))
             if resign:
                 model.objects.filter(user=user, active=True).exclude(pk=existing.pk).update(active=False)
                 for field, value in values.items():
@@ -952,7 +960,7 @@ class StickProtocol():
             existing.save(update_fields=['active'])
             return 'reactivated'
         model.objects.filter(user=user, active=True).update(active=False)
-        model.objects.create(user=user, key_id=data['id'], active=True, **values, **(extra or {}))
+        model.objects.create(user=user, key_id=key_id, active=True, **values, **(extra or {}))
         return 'created'
 
     @staticmethod

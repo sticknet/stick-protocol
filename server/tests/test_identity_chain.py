@@ -59,6 +59,13 @@ class TestChainedRotation(TestCase):
             with self.assertRaises(InvalidIdentityKeyChain, msg=repr(bad)):
                 self.protocol.update_active_ik(bad, self.user)
         self.assertFalse(IdentityKey.objects.filter(user=self.user, key_id=2).exists())
+        # A non-canonical spelling of the new id is refused before anything is stored: a client that signed "02"
+        # would otherwise have its chain read back with id 2 and fail to verify.
+        with self.assertRaises(ValueError):
+            self.protocol.update_active_ik(dict(identity_key(2, public=PUBLIC_2), id='02', prev_key_id=1, signature=sig(2)), self.user)
+        with self.assertRaises(ValueError):
+            self.protocol.update_active_ik(dict(identity_key(2, public=PUBLIC_2), id='02'), self.user)
+        self.assertFalse(IdentityKey.objects.filter(user=self.user, key_id=2).exists())
         # A decimal string for the predecessor is the same id.
         self.protocol.update_active_ik(dict(identity_key(2, public=PUBLIC_2), prev_key_id='1', signature=sig(2)), self.user)
         self.assertEqual(IdentityKey.objects.get(user=self.user, key_id=2).prev_key_id, 1)
