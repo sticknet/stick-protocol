@@ -90,6 +90,13 @@ public class MyIdentityKeyStore implements IdentityKeyStore {
     }
 
 
+    /**
+     * Trust on first use. The first key a contact presents is pinned as the root and the key in use. A later
+     * message under another key does not replace it: the key is recorded as pending, for the handlers to check
+     * against the contact's identity key chain (`StickProtocol.trustIdentity`), which either accepts it as a
+     * rotation or reports an identity change. Decryption itself is not refused here (see isTrustedIdentity): the
+     * identity mode decides what the app does with a change.
+     */
     public boolean saveIdentity(SignalProtocolAddress address, IdentityKey identityKey, boolean nonBlockingApproval) {
         synchronized (LOCK) {
             IdentityDatabase         identityDatabase = DatabaseFactory.getIdentityDatabase(context);
@@ -98,11 +105,15 @@ public class MyIdentityKeyStore implements IdentityKeyStore {
 
             if (!identityRecord.isPresent()) {
                 Log.d("NEW", "Saving new identity...");
-                identityDatabase.saveIdentity(recipient.getId(), identityKey, VerifiedStatus.DEFAULT, true, System.currentTimeMillis(), nonBlockingApproval);
+                identityDatabase.pinIdentity(recipient.getId(), identityKey, identityKey, VerifiedStatus.DEFAULT);
                 return false;
-            } else {
-                return true;
             }
+            IdentityDatabase.IdentityRecord record = identityRecord.get();
+            if (record.getIdentityKey().equals(identityKey)) return true;
+            if (record.getPendingKey() == null || !record.getPendingKey().equals(identityKey)) {
+                identityDatabase.setPendingKey(recipient.getId(), identityKey);
+            }
+            return true;
         }
     }
 
@@ -111,6 +122,11 @@ public class MyIdentityKeyStore implements IdentityKeyStore {
         return saveIdentity(address, identityKey, false);
     }
 
+    /**
+     * Always true: trust is decided by the handlers against the identity key chain, with the identity mode the
+     * server serves (`warn` at release). Refusing here would make libsignal throw inside a decryption, before the
+     * chain could be fetched; the key is recorded by saveIdentity instead and checked right after.
+     */
     @Override
     public boolean isTrustedIdentity(SignalProtocolAddress address, IdentityKey identityKey, Direction direction) {
         return true;

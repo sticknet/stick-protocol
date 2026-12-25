@@ -650,8 +650,16 @@ public class SP {
                 manager.storage.boundIdentityKeyId = identityKeyId
             }
             let sessionCipher = SessionCipher(address: address(senderId), context: manager.signalContext)
-            let type = isStickyKey ? SignalCiphertextType.preKeyMessage : SignalCiphertextType.unknown
-            let decryptedBytes = try sessionCipher.decryptCiphertext(SignalCiphertext(data: cipherData, type: type))
+            // A 1.4.0 client may prefix the Signal message type (3 prekey message, 2 whisper message; a serialized
+            // Signal message itself starts with the version byte 0x33, so the two cannot be confused). Without the
+            // prefix the kind is inferred as before.
+            var body = cipherData
+            var type = isStickyKey ? SignalCiphertextType.preKeyMessage : SignalCiphertextType.unknown
+            if let first = cipherData.first, first == 3 || first == 2 {
+                type = first == 3 ? .preKeyMessage : .message
+                body = cipherData.dropFirst()
+            }
+            let decryptedBytes = try sessionCipher.decryptCiphertext(SignalCiphertext(data: body, type: type))
             return String(decoding: decryptedBytes, as: UTF8.self)
         } catch {
             spLog("decryptTextPairwise: \(error)")
@@ -1013,6 +1021,89 @@ public class SP {
 
     /****************************** END OF STICKY SESSION METHODS ******************************/
 
+    /****************************** START OF IDENTITY TRUST METHODS ******************************/
+
+    private func verifier(_ manager: EncryptionManager) -> IdentityChain.Verify {
+        return { signature, data, publicKey in SignalContext.verifySignature(signature, of: data, withPublicKey: publicKey) }
+    }
+
+    /**
+     * Judges the identity key chain the server presents for `userId` (a bundle's `identityKeyChain`, or the answer
+     * of `fetch-ik-chain`) against what this device trusts, and records the outcome: `pinned` (first contact: the
+     * chain's start becomes the root, its end the key in use), `trusted` (the chain ends at the key in use, or
+     * extends it through valid links from the root; the key in use moves to the chain's end), `changed` (the
+     * chain does not reach the root: an identity change the user must judge, see `acceptIdentity`) or `invalid`
+     * (the chain is malformed). The identity mode the server serves decides what the integrator does with
+     * `changed` and `invalid`.
+     */
+    public func trustIdentity(userId: String, chain: [[String: Any]]) -> String {
+        guard let manager = try? encryptionManager(), let entries = try? IdentityChain.parse(chain) else { return IdentityChain.Status.invalid.rawValue }
+        let record = manager.storage.contactIdentityRecord(forAddressName: userId)
+        let status = IdentityChain.evaluate(root: record?.root, lastSeen: record?.lastSeen, pending: record?.pending, chain: entries, verify: verifier(manager))
+        if let last = entries.last {
+            switch status {
+            case .pinned:
+                manager.storage.storeContactIdentity(.init(root: entries[0].publicKey, lastSeen: last.publicKey), forAddressName: userId)
+            case .trusted:
+                if var record = record, record.lastSeen != last.publicKey || record.pending != nil {
+                    record.lastSeen = last.publicKey
+                    record.pending = nil
+                    manager.storage.storeContactIdentity(record, forAddressName: userId)
+                }
+            case .changed, .invalid: break
+            }
+        }
+        return status.rawValue
+    }
+
+    /**
+     * The user accepted that `userId` has a new identity (a reinstall, or a change they verified out of band):
+     * the chain's start becomes the new root and its end the key in use. False when the chain is malformed.
+     */
+    public func acceptIdentity(userId: String, chain: [[String: Any]]) -> Bool {
+        guard let manager = try? encryptionManager(), let entries = try? IdentityChain.parse(chain), let last = entries.last,
+              IdentityChain.verify(entries, verify: verifier(manager)) else { return false }
+        manager.storage.storeContactIdentity(.init(root: entries[0].publicKey, lastSeen: last.publicKey), forAddressName: userId)
+        return true
+    }
+
+    /// Contacts whose messages arrived under an identity key other than the one in use, not yet judged against the
+    /// chain: `[{userId, key}]` with the key base64. The handlers fetch each chain and call `trustIdentity`.
+    public func pendingIdentityChanges() -> [[String: Any]] {
+        guard let manager = try? encryptionManager() else { return [] }
+        return manager.storage.pendingContactIdentities().compactMap { name, record in
+            record.pending.map { ["userId": name, "key": $0.base64EncodedString()] }
+        }
+    }
+
+    /// What this device trusts about `userId`: `{root, lastSeen, pending?, verified}` with keys base64, or nil.
+    public func trustedIdentity(userId: String) -> [String: Any]? {
+        guard let manager = try? encryptionManager(), let record = manager.storage.contactIdentityRecord(forAddressName: userId) else { return nil }
+        var out: [String: Any] = ["root": record.root.base64EncodedString(), "lastSeen": record.lastSeen.base64EncodedString(), "verified": record.verified]
+        if let pending = record.pending { out["pending"] = pending.base64EncodedString() }
+        return out
+    }
+
+    /// Records that the user compared the safety number with `userId` (or withdrew that).
+    public func setIdentityVerified(userId: String, verified: Bool) {
+        guard let manager = try? encryptionManager(), var record = manager.storage.contactIdentityRecord(forAddressName: userId) else { return }
+        record.verified = verified
+        manager.storage.storeContactIdentity(record, forAddressName: userId)
+    }
+
+    /**
+     * The safety number between this account and `userId`: this account's root identity key (`myRootPublic`, the
+     * start of the chain the server serves for this account, base64) and the contact's pinned root, each reduced
+     * to 30 digits and joined in lexical order. Nil when the contact is not pinned.
+     */
+    public func safetyNumber(myRootPublic: String, userId: String) -> String? {
+        guard let manager = try? encryptionManager(), let record = manager.storage.contactIdentityRecord(forAddressName: userId),
+              let myRoot = Data(base64Encoded: myRootPublic) else { return nil }
+        return IdentityChain.safetyNumber(myRoot: myRoot, myUserId: myUserId, theirRoot: record.root, theirUserId: userId)
+    }
+
+    /****************************** END OF IDENTITY TRUST METHODS ******************************/
+
     /****************************** START OF USER KEYS METHODS ******************************/
 
     /**
@@ -1048,7 +1139,18 @@ public class SP {
             guard activeId >= 0, UInt32(clamping: activeId) <= KeyLimits.maxIdentityKeyId else { throw SPError.storage("identity key ids exhausted") }
             let identityKeyId = UInt32(activeId) + 1
             let timestamp = Date().timestamp
+            // The key being replaced signs the new one (server/IDENTITY_CHAIN.md), so peers who pinned it accept
+            // the rotation without a second verification.
+            let previous = manager.storage.loadIdentityKey(withId: UInt32(activeId))
             guard let identityKey = keyHelper.generateIdentityKeyPair() else { throw SPError.cryptoFailure("identity key generation failed") }
+            var chainFields: [String: Any] = [:]
+            if let previous = previous {
+                let message = IdentityChain.rotationMessage(keyId: identityKeyId, publicKey: identityKey.publicKey, timestamp: String(timestamp))
+                guard let signature = manager.signalContext.sign(message, withPrivateKey: previous.privateKey) else {
+                    throw SPError.cryptoFailure("rotation signature failed")
+                }
+                chainFields = ["prevKeyId": activeId, "signature": signature.base64EncodedString()]
+            }
             guard manager.storage.storeIdentityKey(identityKeyId: identityKeyId, timestamp: timestamp, identityKeyPair: identityKey) else {
                 throw SPError.storage("identity key \(identityKeyId) not stored")
             }
@@ -1072,12 +1174,14 @@ public class SP {
                                                   "cipher": spkEncrypted.cipher,
                                                   "salt": spkEncrypted.salt,
                                                   "timestamp": signedPreKey.unixTimestamp]
-            return ["id": identityKeyId,
-                    "public": identityKey.publicKey.base64EncodedString(),
-                    "cipher": encrypted.cipher,
-                    "salt": encrypted.salt,
-                    "timestamp": timestamp,
-                    "signedPreKey": signedPreKeyMap]
+            var result: [String: Any] = ["id": identityKeyId,
+                                         "public": identityKey.publicKey.base64EncodedString(),
+                                         "cipher": encrypted.cipher,
+                                         "salt": encrypted.salt,
+                                         "timestamp": timestamp,
+                                         "signedPreKey": signedPreKeyMap]
+            chainFields.forEach { result[$0.key] = $0.value }
+            return result
         } catch {
             spLog("refreshIdentityKey: \(error)")
             return nil

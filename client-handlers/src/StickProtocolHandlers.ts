@@ -34,6 +34,14 @@ export type StickProtocol = {
     refreshIdentityKey: () => Promise<any>;
     /** Activates the identity key and signed prekey the last `refreshIdentityKey` prepared, after the server accepted them. */
     commitIdentityKeyRotation: () => Promise<boolean | void>;
+    /** Judges a contact's identity key chain against what the device trusts. */
+    trustIdentity: (userId: string, chain: IdentityChainEntry[]) => Promise<IdentityStatus>;
+    /** The user accepted a changed identity: the chain's start becomes the contact's new root. */
+    acceptIdentity: (userId: string, chain: IdentityChainEntry[]) => Promise<boolean>;
+    /** Contacts whose messages arrived under a key other than the one in use, not yet judged against the chain. */
+    pendingIdentityChanges: () => Promise<Array<{ userId: string; key: string }>>;
+    /** The 60-digit safety number with `userId`, from this account's root (base64) and the contact's pinned root; null when not pinned. */
+    safetyNumber?: (myRootPublic: string, userId: string) => Promise<string | null>;
     initStandardGroupSession: (oneTimeId: string, stickId: string, senderKey: string, identityKeyId?: number | null) => Promise<void>;
     /** The identity public key (base64) of the other side of the pairwise session with `oneTimeId`, or null when there is none. */
     getRemoteIdentityKey?: (oneTimeId: string) => Promise<string | null>;
@@ -45,7 +53,23 @@ export type StickProtocolHandlersData = {
     userOneTimeId: string;
     URL: string;
     token: string;
+    /** What to do when a contact's identity changes without a valid chain; the server serves it (`identityMode`). Default 'warn'. */
+    identityMode?: IdentityMode;
+    /** Called when a contact's identity changed ('changed') or presented an unverifiable chain ('invalid'), in modes warn and enforce. */
+    onIdentityChanged?: (userId: string, status: 'changed' | 'invalid') => void;
 };
+
+/** `off`: accept silently (as before 1.4.0); `warn`: report and continue; `enforce`: report and refuse the operation. */
+export type IdentityMode = 'off' | 'warn' | 'enforce';
+
+/**
+ * The native library's verdict on a chain: `pinned` (first contact), `trusted` (the key on record, or a rotation
+ * the chain vouches for), `changed` (the chain does not reach the trusted key) or `invalid` (a malformed chain).
+ */
+export type IdentityStatus = 'pinned' | 'trusted' | 'changed' | 'invalid';
+
+/** One link of an identity key chain as the server serves it (`identity_key_chain`, `fetch-ik-chain`), camel-cased. */
+export type IdentityChainEntry = { id: number; public: string; prevKeyId: number | null; signature: string | null; timestamp: string | number };
 
 /** How a member is identified in `uploadPendingKey`: by their user id or by a one-time id of one of their devices. */
 export type MemberIdKind = 'user' | 'oneTime';
@@ -78,6 +102,25 @@ export class StickProtocolHandlersError extends Error {
         this.endpoint = endpoint;
         this.field = field;
     }
+}
+
+/** Thrown in mode `enforce` when a contact's identity changed, or its chain could not be verified, and the operation was refused. */
+export class IdentityChangedError extends Error {
+    readonly userId: string;
+    readonly status: 'changed' | 'invalid';
+
+    constructor(userId: string, status: 'changed' | 'invalid') {
+        super(`identity of ${userId} ${status === 'changed' ? 'changed without a valid chain to the trusted key' : 'presented an unverifiable key chain'}`);
+        this.name = 'IdentityChangedError';
+        this.userId = userId;
+        this.status = status;
+    }
+}
+
+/** The chain a bundle carries, or a one-link chain from its identity key when the server did not send one (before 1.4.0). */
+function chainOf(bundle: Record<string, any>): IdentityChainEntry[] {
+    if (Array.isArray(bundle.identityKeyChain)) return bundle.identityKeyChain;
+    return [{ id: bundle.identityKeyId, public: bundle.identityKey, prevKeyId: null, signature: null, timestamp: '' }];
 }
 
 /**
@@ -183,6 +226,8 @@ export default class StickProtocolHandlers {
     URL: string;
     token: string;
     httpConfig: { headers: { Authorization: string } };
+    identityMode: IdentityMode;
+    onIdentityChanged?: (userId: string, status: 'changed' | 'invalid') => void;
 
     constructor(StickProtocol: StickProtocol, data: StickProtocolHandlersData) {
         this.StickProtocol = StickProtocol;
@@ -192,6 +237,81 @@ export default class StickProtocolHandlers {
         this.URL = data.URL;
         this.token = data.token;
         this.httpConfig = { headers: { Authorization: data.token } };
+        this.identityMode = data.identityMode ?? 'warn';
+        this.onIdentityChanged = data.onIdentityChanged;
+    }
+
+    /** The identity mode the server serves (`get-app-settings`, the login bundle); the app sets it at start-up. */
+    setIdentityMode(mode: IdentityMode) {
+        this.identityMode = mode;
+    }
+
+    /**
+     * Judges `chain` for `memberId` through the native library and acts on the identity mode: a change (or an
+     * unverifiable chain) is reported through `onIdentityChanged` in modes warn and enforce, and in mode enforce
+     * the operation is refused with `IdentityChangedError`. Pinned and trusted outcomes are silent. The record is
+     * updated in every mode, so a later switch to enforce judges against what the device has seen.
+     */
+    private async checkIdentity(memberId: string, chain: IdentityChainEntry[], oneTimeId?: string) {
+        if (memberId === this.userId) return;
+        // A standard session is addressed by the one-time id: that record is judged and pinned with the same
+        // chain, so a message under another key is judged against the user's identity, not met as a first contact.
+        for (const address of oneTimeId ? [memberId, oneTimeId] : [memberId]) {
+            const status = await this.StickProtocol.trustIdentity(address, chain);
+            if (status === 'pinned' || status === 'trusted') continue;
+            if (this.identityMode === 'off') return;
+            this.onIdentityChanged?.(memberId, status);
+            if (this.identityMode === 'enforce') throw new IdentityChangedError(memberId, status);
+            return;
+        }
+    }
+
+    /** The identity key chain the server holds for `userId`, to its active key; `[]` when the user is unknown. */
+    async fetchIdentityKeyChain(userId: string, stickId?: string | null): Promise<IdentityChainEntry[]> {
+        let res;
+        try {
+            res = await this.get('/api/fetch-ik-chain/', stickId ? { id: userId, stickId } : { id: userId });
+        } catch (error) {
+            if (isNotFound(error)) return [];
+            throw error;
+        }
+        const data = expectObject('fetch-ik-chain', res.data, 'response');
+        if (!Array.isArray(data.chain)) throw new StickProtocolHandlersError('fetch-ik-chain', 'chain', 'a list');
+        return data.chain;
+    }
+
+    /**
+     * Judges every identity key that arrived in a message and is not the one on record: fetches the contact's
+     * chain and lets the native library decide. A rotation clears the entry; a change is reported through
+     * `onIdentityChanged`. Keys met under a one-time id (standard sessions) are mapped to their user through
+     * `userIdByOneTimeId` when the caller knows it, else left for a later call. Never throws for a change.
+     */
+    async resolvePendingIdentityChanges(userIdByOneTimeId: Record<string, string> = {}) {
+        const pending = await this.StickProtocol.pendingIdentityChanges();
+        for (const entry of pending) {
+            // A record is addressed by a user id, or by a one-time id the caller maps; an address the server does
+            // not know as a user (a one-time id without a map) answers 404 and waits for a caller that knows it.
+            const userId = userIdByOneTimeId[entry.userId] ?? entry.userId;
+            const chain = await this.fetchIdentityKeyChain(userId);
+            if (chain.length === 0) continue;
+            const status = await this.StickProtocol.trustIdentity(entry.userId, chain);
+            if ((status === 'changed' || status === 'invalid') && this.identityMode !== 'off') this.onIdentityChanged?.(userId, status);
+        }
+    }
+
+    /** The user accepted `userId`'s new identity: the chain's start becomes the trusted root. */
+    async acceptIdentity(userId: string): Promise<boolean> {
+        const chain = await this.fetchIdentityKeyChain(userId);
+        if (chain.length === 0) return false;
+        return this.StickProtocol.acceptIdentity(userId, chain);
+    }
+
+    /** The 60-digit safety number with `userId`, or null when the contact is not pinned yet or the library has no `safetyNumber`. */
+    async safetyNumber(userId: string): Promise<string | null> {
+        if (!this.StickProtocol.safetyNumber) return null;
+        const own = await this.fetchIdentityKeyChain(this.userId);
+        if (own.length === 0) return null;
+        return this.StickProtocol.safetyNumber(own[0].public, userId);
     }
 
     private get(path: string, params: Record<string, any>) {
@@ -290,6 +410,7 @@ export default class StickProtocolHandlers {
 
         for (const memberId of members) {
             const bundle = expectBundle('fetch-pkbs', bundles[memberId], `bundles.${memberId}`);
+            await this.checkIdentity(memberId, chainOf(bundle));
             await this.StickProtocol.initPairwiseSession(bundle);
             const preKeyId = bundle.preKeyId;
             const identityKeyId = bundle.identityKeyId;
@@ -379,6 +500,7 @@ export default class StickProtocolHandlers {
         const identityKeyId = expectNumber('fetch-sk', senderKey.identityKeyId, 'senderKey.identityKeyId');
         if (memberId !== this.userId) {
             await this.StickProtocol.initStickySession(memberId, stickId, key, identityKeyId);
+            await this.resolvePendingIdentityChanges();
         } else {
             // The caller's own key: the native library restores the chain from `id` and `step` as well, and reads
             // both without checking, so they are checked here. Only the fields it reads are passed on.
@@ -402,6 +524,7 @@ export default class StickProtocolHandlers {
         if (!exists) {
             const { data } = await this.get('/api/fetch-pkb/', { id: userId, isSticky: false });
             const pkb = expectBundle('fetch-pkb', data, 'response');
+            await this.checkIdentity(userId, chainOf(pkb), oneTimeId);
             pkb.userId = oneTimeId;
             await this.StickProtocol.initPairwiseSession(pkb);
         }
@@ -431,6 +554,7 @@ export default class StickProtocolHandlers {
 
         const { data } = await this.get('/api/fetch-pkb/', { id: memberId, isSticky: true, stickId });
         const pkb = expectBundle('fetch-pkb', data, 'response');
+        await this.checkIdentity(memberId, chainOf(pkb));
         await this.StickProtocol.initPairwiseSession(pkb);
         const { preKeyId, identityKeyId } = pkb;
         const key = expectString('getSenderKey', await this.StickProtocol.getSenderKey(this.userId, memberId, stickId, true), 'sender key');
@@ -542,6 +666,9 @@ export default class StickProtocolHandlers {
         if (Object.values(keysToUpload).length > 0) {
             await this.post('/api/upload-standard-sks/', { stickId, keysToUpload });
         }
+        const userIdByOneTimeId: Record<string, string> = {};
+        for (const member of members) userIdByOneTimeId[member.oneTimeId] = member.id;
+        await this.resolvePendingIdentityChanges(userIdByOneTimeId);
     }
 
     async refreshSignedPreKey() {

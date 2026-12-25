@@ -1,0 +1,338 @@
+package com.stiiick.stickprotocol.main;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.content.Context;
+
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+
+import com.stiiick.stickprotocol.util.Base64;
+import com.stiiick.stickprotocol.util.IdentityKeyUtil;
+import com.stiiick.stickprotocol.util.Preferences;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.whispersystems.libsignal.IdentityKey;
+import org.whispersystems.libsignal.IdentityKeyPair;
+import org.whispersystems.libsignal.InvalidKeyIdException;
+import org.whispersystems.libsignal.SessionBuilder;
+import org.whispersystems.libsignal.SessionCipher;
+import org.whispersystems.libsignal.SignalProtocolAddress;
+import org.whispersystems.libsignal.ecc.Curve;
+import org.whispersystems.libsignal.ecc.ECKeyPair;
+import org.whispersystems.libsignal.ecc.ECPublicKey;
+import org.whispersystems.libsignal.groups.state.SenderKeyRecord;
+import org.whispersystems.libsignal.groups.SenderKeyName;
+import org.whispersystems.libsignal.groups.state.SenderKeyStore;
+import org.whispersystems.libsignal.protocol.CiphertextMessage;
+import org.whispersystems.libsignal.protocol.SignalMessage;
+import org.whispersystems.libsignal.state.PreKeyBundle;
+import org.whispersystems.libsignal.state.PreKeyRecord;
+import org.whispersystems.libsignal.state.SessionRecord;
+import org.whispersystems.libsignal.state.SignalProtocolStore;
+import org.whispersystems.libsignal.state.SignedPreKeyRecord;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Identity key chains and trust on first use: the rotation signature, the chain decision, what the store records
+ * when a contact's key changes in a message, and the typed pairwise ciphertexts.
+ */
+@RunWith(AndroidJUnit4.class)
+public class IdentityTrustTest {
+
+    private static final String USER = "5a71cdda-77d0-40ab-b232-289888062562";
+    private static final String PEER = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+    private static final String PASSWORD = "correct horse";
+
+    private Context context;
+    private StickProtocol stickProtocol;
+
+    @Before
+    public void setUp() {
+        context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        stickProtocol = new StickProtocol(context, "org.sticknet.test");
+        stickProtocol.resetDatabase();
+    }
+
+    /** A peer with its own identity and in-memory stores, sealing to this account's registration bundle. */
+    private static final class Peer implements SignalProtocolStore, SenderKeyStore {
+        final IdentityKeyPair identity;
+        final Map<String, SessionRecord> sessions = new HashMap<>();
+        final Map<String, SenderKeyRecord> senderKeys = new HashMap<>();
+
+        Peer() {
+            ECKeyPair pair = Curve.generateKeyPair();
+            identity = new IdentityKeyPair(new IdentityKey(pair.getPublicKey()), pair.getPrivateKey());
+        }
+
+        void buildSession(JSONObject registration, int preKeyIndex) throws Exception {
+            JSONObject ik = registration.getJSONObject("identityKey"), spk = registration.getJSONObject("signedPreKey");
+            JSONObject pk = registration.getJSONArray("preKeys").getJSONObject(preKeyIndex);
+            PreKeyBundle bundle = new PreKeyBundle(registration.getInt("localId"), 0, pk.getInt("id"),
+                    Curve.decodePoint(Base64.decode(pk.getString("public")), 0), spk.getInt("id"),
+                    Curve.decodePoint(Base64.decode(spk.getString("public")), 0), Base64.decode(spk.getString("signature")),
+                    new IdentityKey(Base64.decode(ik.getString("public")), 0));
+            new SessionBuilder(this, new SignalProtocolAddress(USER, 0)).process(bundle);
+        }
+
+        CiphertextMessage encrypt(String text) throws Exception {
+            return new SessionCipher(this, new SignalProtocolAddress(USER, 0)).encrypt(text.getBytes(StandardCharsets.UTF_8));
+        }
+
+        String seal(JSONObject registration, int preKeyIndex, String text) throws Exception {
+            buildSession(registration, preKeyIndex);
+            return Base64.encodeBytes(encrypt(text).serialize());
+        }
+
+        public IdentityKeyPair getIdentityKeyPair() { return identity; }
+        public int getLocalRegistrationId() { return 4242; }
+        public boolean saveIdentity(SignalProtocolAddress a, IdentityKey k) { return false; }
+        public boolean isTrustedIdentity(SignalProtocolAddress a, IdentityKey k, Direction d) { return true; }
+        public IdentityKey getIdentity(SignalProtocolAddress a) { return null; }
+        public PreKeyRecord loadPreKey(int id) throws InvalidKeyIdException { throw new InvalidKeyIdException("none"); }
+        public void storePreKey(int id, PreKeyRecord r) {}
+        public boolean containsPreKey(int id) { return false; }
+        public void removePreKey(int id) {}
+        public SessionRecord loadSession(SignalProtocolAddress a) { SessionRecord r = sessions.get(a.toString()); return r == null ? new SessionRecord() : r; }
+        public List<Integer> getSubDeviceSessions(String name) { return new ArrayList<>(); }
+        public void storeSession(SignalProtocolAddress a, SessionRecord r) { sessions.put(a.toString(), r); }
+        public boolean containsSession(SignalProtocolAddress a) { return sessions.containsKey(a.toString()); }
+        public void deleteSession(SignalProtocolAddress a) { sessions.remove(a.toString()); }
+        public void deleteAllSessions(String name) { sessions.clear(); }
+        public SignedPreKeyRecord loadSignedPreKey(int id) throws InvalidKeyIdException { throw new InvalidKeyIdException("none"); }
+        public List<SignedPreKeyRecord> loadSignedPreKeys() { return new ArrayList<>(); }
+        public void storeSignedPreKey(int id, SignedPreKeyRecord r) {}
+        public boolean containsSignedPreKey(int id) { return false; }
+        public void removeSignedPreKey(int id) {}
+        public void storeSenderKey(SenderKeyName name, SenderKeyRecord record) { senderKeys.put(name.serialize(), record); }
+        public SenderKeyRecord loadSenderKey(SenderKeyName name) { SenderKeyRecord r = senderKeys.get(name.serialize()); return r == null ? new SenderKeyRecord() : r; }
+    }
+
+    /** A chain link signed by `signer` (null for a root), as the server would serve it. */
+    private static IdentityChain.Entry link(int id, ECKeyPair key, Integer prevId, ECKeyPair signer, String timestamp) throws Exception {
+        byte[] publicKey = new IdentityKey(key.getPublicKey()).serialize();
+        byte[] signature = signer == null ? null : IdentityChain.sign(signer.getPrivateKey(), id, publicKey, timestamp);
+        return new IdentityChain.Entry(id, publicKey, prevId, signature, timestamp);
+    }
+
+    private static JSONArray json(List<IdentityChain.Entry> chain) throws Exception {
+        JSONArray out = new JSONArray();
+        for (IdentityChain.Entry entry : chain) {
+            JSONObject link = new JSONObject();
+            link.put("id", entry.id);
+            link.put("public", Base64.encodeBytes(entry.publicKey));
+            link.put("prevKeyId", entry.prevKeyId == null ? JSONObject.NULL : entry.prevKeyId);
+            link.put("signature", entry.signature == null ? JSONObject.NULL : Base64.encodeBytes(entry.signature));
+            link.put("timestamp", entry.timestamp);
+            out.put(link);
+        }
+        return out;
+    }
+
+    private static JSONArray chainOf(IdentityKeyPair... identities) throws Exception {
+        JSONArray out = new JSONArray();
+        for (IdentityKeyPair identity : identities) {
+            JSONObject link = new JSONObject();
+            link.put("id", out.length() + 1);
+            link.put("public", Base64.encodeBytes(identity.getPublicKey().serialize()));
+            link.put("prevKeyId", JSONObject.NULL);
+            link.put("signature", JSONObject.NULL);
+            link.put("timestamp", "1700000000000");
+            out.put(link);
+        }
+        return out;
+    }
+
+    @Test
+    public void aRotationIsSignedByTheKeyItReplaces() throws Exception {
+        stickProtocol.initialize(USER, PASSWORD, null);
+        int firstId = Preferences.getActiveIdentityKeyId(context);
+        IdentityKeyPair first = IdentityKeyUtil.getIdentityKeyPair(context, firstId);
+        JSONObject rotation = stickProtocol.refreshIdentityKey(0);
+        assertNotNull(rotation);
+        assertEquals(firstId, rotation.getInt("prevKeyId"));
+        byte[] newPublic = Base64.decode(rotation.getString("public"));
+        byte[] message = IdentityChain.rotationMessage(rotation.getInt("id"), newPublic, rotation.getString("timestamp"));
+        assertTrue("the previous identity key signed the new one", Curve.verifySignature(first.getPublicKey().getPublicKey(), message, Base64.decode(rotation.getString("signature"))));
+        assertFalse("not by the new key itself", Curve.verifySignature(Curve.decodePoint(newPublic, 0), message, Base64.decode(rotation.getString("signature"))));
+        // The message is the spec's: prefix, id, the public key base64 and the timestamp digits as stored, pipe-separated.
+        assertEquals("stick-ik-rotation|" + rotation.getInt("id") + "|" + rotation.getString("public") + "|" + rotation.getString("timestamp"),
+                new String(message, StandardCharsets.UTF_8));
+        assertTrue(stickProtocol.commitIdentityKeyRotation());
+        // The next rotation is signed by the key just activated.
+        JSONObject second = stickProtocol.refreshIdentityKey(0);
+        assertEquals(rotation.getInt("id"), second.getInt("prevKeyId"));
+        assertTrue(Curve.verifySignature(Curve.decodePoint(newPublic, 0),
+                IdentityChain.rotationMessage(second.getInt("id"), Base64.decode(second.getString("public")), second.getString("timestamp")),
+                Base64.decode(second.getString("signature"))));
+    }
+
+    @Test
+    public void theChainDecisionFollowsTheSignatures() throws Exception {
+        ECKeyPair k0 = Curve.generateKeyPair(), k1 = Curve.generateKeyPair(), k2 = Curve.generateKeyPair(), stranger = Curve.generateKeyPair();
+        IdentityChain.Entry e0 = link(1, k0, null, null, "1700000000000");
+        IdentityChain.Entry e1 = link(2, k1, 1, k0, "1700000001000");
+        IdentityChain.Entry e2 = link(3, k2, 2, k1, "1700000002000");
+        byte[] p0 = e0.publicKey, p1 = e1.publicKey, p2 = e2.publicKey;
+        List<IdentityChain.Entry> full = Arrays.asList(e0, e1, e2);
+
+        assertTrue(IdentityChain.verify(full));
+        assertEquals(IdentityChain.Status.PINNED, IdentityChain.evaluate(null, null, null, Arrays.asList(e0)));
+        assertEquals("unchanged key", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e0)));
+        assertEquals("two rotations since the key was pinned", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p0, null, full));
+        assertEquals("pinned at a later key than the root", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p1, null, full));
+        assertEquals("a rotation whose key already arrived in a message", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p1, p2, full));
+        assertEquals("a chain that no longer reaches the root nor the key last seen", IdentityChain.Status.CHANGED, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e2)));
+        assertEquals("a chain served from the key last seen is enough", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p1, null, Arrays.asList(e1, e2)));
+        assertEquals("another account's chain", IdentityChain.Status.CHANGED, IdentityChain.evaluate(p0, p0, null, Arrays.asList(link(1, stranger, null, null, "1"))));
+        assertEquals("a key used in a message that the chain does not list", IdentityChain.Status.CHANGED,
+                IdentityChain.evaluate(p0, p0, new IdentityKey(stranger.getPublicKey()).serialize(), full));
+
+        // Links that do not verify make the whole chain invalid: a wrong signer, a tampered key, a broken predecessor.
+        IdentityChain.Entry wrongSigner = link(3, k2, 2, stranger, "1700000002000");
+        assertEquals(IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e0, e1, wrongSigner)));
+        byte[] tampered = p2.clone(); tampered[5] ^= 1;
+        assertEquals(IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e0, e1, new IdentityChain.Entry(3, tampered, 2, e2.signature, e2.timestamp))));
+        assertEquals("predecessor id does not match", IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e0, link(2, k1, 7, k0, "1700000001000"))));
+        assertEquals("a changed timestamp breaks the signature", IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e0, new IdentityChain.Entry(2, p1, 1, e1.signature, "1700000001001"))));
+        assertEquals("missing signature", IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e0, new IdentityChain.Entry(2, p1, 1, null, e1.timestamp))));
+        assertEquals(IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, null, new ArrayList<>()));
+
+        // Parsing: both spellings of the predecessor, a numeric timestamp, and refusal of a key of the wrong length.
+        List<IdentityChain.Entry> parsed = IdentityChain.parse(json(full));
+        assertEquals(3, parsed.size());
+        assertTrue(IdentityChain.verify(parsed));
+        JSONArray snake = json(full);
+        JSONObject second = snake.getJSONObject(1);
+        second.put("prev_key_id", second.remove("prevKeyId"));
+        second.put("timestamp", 1700000001000L);
+        assertTrue(IdentityChain.verify(IdentityChain.parse(snake)));
+        JSONArray broken = json(full);
+        broken.getJSONObject(0).put("public", Base64.encodeBytes(new byte[32]));
+        try { IdentityChain.parse(broken); throw new AssertionError("a 32-byte public key is not a serialized identity key"); } catch (java.io.IOException expected) {}
+    }
+
+    @Test
+    public void aContactIsPinnedOnFirstUseAndAChangedKeyWaitsForTheChain() throws Exception {
+        JSONObject registration = stickProtocol.initialize(USER, PASSWORD, null);
+        Peer peer = new Peer();
+        String sealed = peer.seal(registration, 0, "first key");
+        assertEquals("first key", stickProtocol.decryptStickyKey(PEER, sealed, Preferences.getActiveIdentityKeyId(context)));
+        JSONObject trusted = stickProtocol.trustedIdentity(PEER);
+        String peerPublic = Base64.encodeBytes(peer.identity.getPublicKey().serialize());
+        assertEquals(peerPublic, trusted.getString("root"));
+        assertEquals(peerPublic, trusted.getString("lastSeen"));
+        assertFalse(trusted.has("pending"));
+        assertEquals(0, stickProtocol.pendingIdentityChanges().length());
+
+        // The same chain served again: trusted, nothing changes.
+        assertEquals("trusted", stickProtocol.trustIdentity(PEER, chainOf(peer.identity)));
+
+        // A message under another identity is still decrypted (the mode decides what the app does), the key is
+        // recorded as pending and the record keeps its root and last seen key.
+        Peer impostor = new Peer();
+        String sealedByImpostor = impostor.seal(registration, 1, "second key");
+        assertEquals("second key", stickProtocol.decryptStickyKey(PEER, sealedByImpostor, Preferences.getActiveIdentityKeyId(context)));
+        trusted = stickProtocol.trustedIdentity(PEER);
+        String impostorPublic = Base64.encodeBytes(impostor.identity.getPublicKey().serialize());
+        assertEquals(peerPublic, trusted.getString("root"));
+        assertEquals(peerPublic, trusted.getString("lastSeen"));
+        assertEquals(impostorPublic, trusted.getString("pending"));
+        JSONArray pending = stickProtocol.pendingIdentityChanges();
+        assertEquals(1, pending.length());
+        assertEquals(PEER, pending.getJSONObject(0).getString("userId"));
+        assertEquals(impostorPublic, pending.getJSONObject(0).getString("key"));
+
+        // The server's chain for the contact does not list that key: a change, and the pending key stays until judged.
+        assertEquals("changed", stickProtocol.trustIdentity(PEER, chainOf(peer.identity)));
+        assertEquals(impostorPublic, stickProtocol.trustedIdentity(PEER).getString("pending"));
+        // A chain the contact never signed, ending at the new key: a change too (a reinstall, or an attack).
+        assertEquals("changed", stickProtocol.trustIdentity(PEER, chainOf(impostor.identity)));
+        assertEquals("nothing can be judged by an empty chain", "invalid", stickProtocol.trustIdentity(PEER, new JSONArray()));
+
+        // The user accepts the new identity: it becomes the root, the pending key is cleared, verification resets.
+        stickProtocol.setIdentityVerified(PEER, true);
+        assertTrue(stickProtocol.trustedIdentity(PEER).getBoolean("verified"));
+        assertTrue(stickProtocol.acceptIdentity(PEER, chainOf(impostor.identity)));
+        trusted = stickProtocol.trustedIdentity(PEER);
+        assertEquals(impostorPublic, trusted.getString("root"));
+        assertEquals(impostorPublic, trusted.getString("lastSeen"));
+        assertFalse(trusted.has("pending"));
+        assertFalse("a new root is not verified", trusted.getBoolean("verified"));
+        assertEquals(0, stickProtocol.pendingIdentityChanges().length());
+        assertFalse("a malformed chain is not accepted", stickProtocol.acceptIdentity(PEER, new JSONArray()));
+        assertNull(stickProtocol.trustedIdentity("00000000-0000-4000-8000-000000000000"));
+    }
+
+    @Test
+    public void aRotationTheChainVouchesForMovesTheKeyInUse() throws Exception {
+        stickProtocol.initialize(USER, PASSWORD, null);
+        ECKeyPair k0 = Curve.generateKeyPair(), k1 = Curve.generateKeyPair();
+        IdentityChain.Entry e0 = link(1, k0, null, null, "1700000000000"), e1 = link(2, k1, 1, k0, "1700000001000");
+        assertEquals("pinned", stickProtocol.trustIdentity(PEER, json(Arrays.asList(e0))));
+        assertEquals(Base64.encodeBytes(e0.publicKey), stickProtocol.trustedIdentity(PEER).getString("root"));
+        assertEquals("trusted", stickProtocol.trustIdentity(PEER, json(Arrays.asList(e0, e1))));
+        JSONObject trusted = stickProtocol.trustedIdentity(PEER);
+        assertEquals(Base64.encodeBytes(e0.publicKey), trusted.getString("root"));
+        assertEquals("the key in use moved to the chain's end", Base64.encodeBytes(e1.publicKey), trusted.getString("lastSeen"));
+        // The root stays the anchor of the safety number, so the number does not change with the rotation.
+        String before = stickProtocol.safetyNumber(Base64.encodeBytes(e0.publicKey), PEER);
+        assertEquals(60, before.length());
+        assertTrue(before.matches("[0-9]{60}"));
+        assertEquals(before, stickProtocol.safetyNumber(Base64.encodeBytes(e0.publicKey), PEER));
+        assertEquals("the same number from the other side", before, IdentityChain.safetyNumber(e0.publicKey, PEER, e0.publicKey, USER));
+        assertNotEquals(before, IdentityChain.safetyNumber(e1.publicKey, PEER, e0.publicKey, USER));
+        assertNull(stickProtocol.safetyNumber(Base64.encodeBytes(e0.publicKey), "00000000-0000-4000-8000-000000000000"));
+    }
+
+    @Test
+    public void pairwiseCiphertextsAreReadWithOrWithoutTheirTypeByte() throws Exception {
+        JSONObject registration = stickProtocol.initialize(USER, PASSWORD, null);
+        Peer peer = new Peer();
+        peer.buildSession(registration, 0);
+        CiphertextMessage first = peer.encrypt("prekey message");
+        assertEquals(CiphertextMessage.PREKEY_TYPE, first.getType());
+        byte[] typed = new byte[first.serialize().length + 1];
+        typed[0] = (byte) first.getType();
+        System.arraycopy(first.serialize(), 0, typed, 1, first.serialize().length);
+        assertEquals("prekey message", stickProtocol.decryptStickyKey(PEER, Base64.encodeBytes(typed), Preferences.getActiveIdentityKeyId(context)));
+
+        // Once the account has replied and the peer read it, the peer's next message is a whisper message, typed or not.
+        String reply = stickProtocol.encryptTextPairwise(PEER, "reply");
+        assertEquals("reply", new String(new SessionCipher(peer, new SignalProtocolAddress(USER, 0)).decrypt(new SignalMessage(Base64.decode(reply))), StandardCharsets.UTF_8));
+        CiphertextMessage second = peer.encrypt("whisper message");
+        assertEquals(CiphertextMessage.WHISPER_TYPE, second.getType());
+        byte[] typedSecond = new byte[second.serialize().length + 1];
+        typedSecond[0] = (byte) second.getType();
+        System.arraycopy(second.serialize(), 0, typedSecond, 1, second.serialize().length);
+        assertEquals("whisper message", stickProtocol.decryptStickyKey(PEER, Base64.encodeBytes(typedSecond), Preferences.getActiveIdentityKeyId(context)));
+        // Untyped, the kind is inferred as before 1.4.0: a sticky key is always read as a prekey message (so a
+        // whisper message there needs its type byte), a plain pairwise text by whether a session exists.
+        CiphertextMessage third = peer.encrypt("untyped whisper");
+        assertNull(stickProtocol.decryptStickyKey(PEER, Base64.encodeBytes(third.serialize()), Preferences.getActiveIdentityKeyId(context)));
+        assertEquals("untyped whisper", stickProtocol.decryptTextPairwise(PEER, false, Base64.encodeBytes(third.serialize())));
+
+        // A type byte that lies is not retried under the other reading.
+        CiphertextMessage fourth = peer.encrypt("mislabelled");
+        byte[] lying = new byte[fourth.serialize().length + 1];
+        lying[0] = (byte) CiphertextMessage.PREKEY_TYPE;
+        System.arraycopy(fourth.serialize(), 0, lying, 1, fourth.serialize().length);
+        assertNull(stickProtocol.decryptStickyKey(PEER, Base64.encodeBytes(lying), Preferences.getActiveIdentityKeyId(context)));
+        assertNull("not base64", stickProtocol.decryptStickyKey(PEER, "%%%", Preferences.getActiveIdentityKeyId(context)));
+    }
+}

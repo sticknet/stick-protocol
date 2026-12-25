@@ -109,6 +109,15 @@ public class RecipientDatabase extends Database {
     }
 
 
+    /** The uuid the recipient row was created from, or null. */
+    public @Nullable UUID getUuid(@NonNull RecipientId id) {
+        SQLiteDatabase db = databaseHelper.fetchReadableDatabase();
+        try (Cursor cursor = db.query(TABLE_NAME, new String[]{UUID}, ID + " = ?", new String[]{id.serialize()}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) return java.util.UUID.fromString(cursor.getString(0));
+        }
+        return null;
+    }
+
     public @NonNull Optional<RecipientId> getByUuid(@NonNull UUID uuid) {
         return getByColumn(UUID, uuid.toString());
     }

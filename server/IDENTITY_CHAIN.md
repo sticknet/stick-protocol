@@ -75,6 +75,17 @@ they trust: accept silently, show the change and keep sending, or refuse to send
 does not act on it. The integrating server reads it from a setting, so moving from `warn` to `enforce` is a config
 change, not an app release.
 
+## On the clients
+
+The native libraries (Android and iOS 1.3.0, handlers 1.4.0) pin the first identity key they meet for a contact
+as its root and the key in use. A chain presented later is `trusted` when it ends at the key in use or extends it
+through valid links from the root (the key in use then moves to the chain's end; the root does not), `changed`
+when it reaches neither, `invalid` when a link does not verify. A key that arrived in a message and is not the
+key in use is recorded as pending and judged against the fetched chain; one the chain does not list is a change.
+The user's acceptance of a change makes the chain's start the new root. The safety number is derived from the two
+root keys (SHA-512 over root ∥ user id, six 5-byte groups mod 100000 each, the two halves in lexical order), so
+it survives rotations and changes only when a root is accepted anew.
+
 ## Two devices
 
 Two devices of one account may rotate independently from the same key, each signing its new key with the one it

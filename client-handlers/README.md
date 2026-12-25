@@ -47,7 +47,11 @@ documents, instead of failing later on an undefined value. A result of the nativ
 | `get-active-stick-id/` | POST | `getActiveStickId` | `partyId` | `stickId`, `step`; 404 when the caller has no session for the party (see below) |
 | `fetch-standard-sks/` | POST | `fetchStandardSenderKey`, `checkStandardSessionKeys` | `stickId`, `keysToFetch`, `groupId` | `senderKeys` (by one-time id; null for a key nobody uploaded, an empty string for one already handed out, both skipped); since server 1.4.0 `identityKeyIds` (by one-time id, null when the uploader did not say), passed to `initStandardGroupSession` |
 | `upload-standard-sks/` | POST | `checkStandardSessionKeys` | `stickId`, `keysToUpload`: per one-time id the sealed key, or `{ key, identityKeyPublic }` with the recipient's identity public key from the session record when the native library offers `getRemoteIdentityKey` (server 1.4.0 resolves it to the key id) | — |
-| `update-active-spk/`, `update-active-ik/` | POST | `refreshSignedPreKey`, `refreshIdentityKey` | the key the native library returns; since 1.4.0 the identity key carries `signedPreKey`, the signed prekey it signed, and the server activates both at once; the handlers then call the library's `commitIdentityKeyRotation`, so the device activates the pair only after the server did | — |
+| `update-active-spk/`, `update-active-ik/` | POST | `refreshSignedPreKey`, `refreshIdentityKey` | the key the native library returns; since 1.4.0 the identity key carries `signedPreKey`, the signed prekey it signed, and the server activates both at once, and `prevKeyId` with `signature`, the chain link signed by the key being replaced; the handlers then call the library's `commitIdentityKeyRotation`, so the device activates the pair only after the server did | — |
+| `fetch-ik-chain/` | GET | `resolvePendingIdentityChanges`, `acceptIdentity`, `safetyNumber` | `id`, optional `stickId` | `chain` (oldest first, each `id`, `public`, `prevKeyId`, `signature`, `timestamp`); 404 for an unknown user |
+
+Both bundle fetches also return `identityKeyChain`, the chain ending at the bundle's identity key, which the
+handlers pass to the native library's `trustIdentity` before building a session (see below).
 
 Every bundle fetch for a sticky session carries the session's `stickId`, so the server can authorise it by
 session membership: members of a Party who are neither connected nor in a common group with the caller are still
@@ -78,6 +82,31 @@ server still holds that sender key, so `fetch-uploaded-sks` keeps reporting the 
 has no session for it and cannot encrypt. `getStickId` detects that (`members[userId].exists` with no local
 session), moves to the next chain id and uploads sender keys for every member of the party, exactly as the server
 does when a chain reaches its life cycle. Members keep the old chain's keys for the messages already on it.
+
+## Identity trust
+
+Each device pins the first identity key it meets for a contact (trust on first use) and accepts later keys only
+through the identity key chain: every rotated key is signed by the key it replaces, and the server serves the
+chain with each bundle (`identityKeyChain`) and on request (`fetch-ik-chain/`). The native library keeps the
+record and makes the decision (`trustIdentity`); the handlers decide where to ask and what to do with the answer:
+
+- Before a session is built from a bundle (`uploadSenderKeys`, `uploadPendingKey`, `checkPairwiseSession`), the
+  bundle's chain is judged for its user. A standard session, addressed by the member's one-time id, is pinned
+  under that address too, so a message under another key is judged against the user's identity.
+- A message that arrives under a key other than the one on record is decrypted and the key recorded as pending;
+  after a sender key is installed (`canDecrypt`) or standard keys are exchanged (`checkStandardSessionKeys`) the
+  handlers fetch each pending contact's chain and let the library judge it (`resolvePendingIdentityChanges`,
+  which the integrator may also call; a record under a one-time id is resolved through the map from one-time ids
+  to user ids the caller passes, and waits otherwise).
+
+The outcome `changed` (the chain does not reach the key the device trusts: a reinstall, a rotation by a device on
+an older release, or an attack) and `invalid` (a chain that does not verify) follow the identity mode the server
+serves (`identityMode` in `get-app-settings`, `warn` at release): `off` accepts silently, `warn` calls
+`onIdentityChanged(userId, status)` and continues, `enforce` calls it and refuses the operation with
+`IdentityChangedError`. The record is updated in every mode, so a later switch to `enforce` judges against what the
+device has seen. When the user accepts a change, `acceptIdentity(userId)` makes the chain's start the contact's new
+root; `safetyNumber(userId)` gives the 60 digits a safety-number screen shows, the same on both sides and unchanged
+by rotations.
 
 ## Pending sender keys
 
