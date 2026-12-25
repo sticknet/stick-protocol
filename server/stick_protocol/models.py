@@ -27,6 +27,11 @@ class IdentityKey(models.Model):
     active = models.BooleanField(default=False)
     timestamp = models.CharField(max_length=100) # unix timestamp
     dt_timestamp = models.DateTimeField(auto_now_add=True) # date timestamp
+    # Since 1.4.0 a rotated key may be chained to the key it replaced: `prev_key_id` is that key's key_id and
+    # `signature` the previous key's signature over this key (see IDENTITY_CHAIN.md). Both null for a root key
+    # (registration) and for keys rotated by clients before 1.4.0.
+    prev_key_id = models.IntegerField(blank=True, null=True)
+    signature = models.CharField(max_length=88, blank=True, null=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['key_id', 'user'], name='unique_identity_key')]

@@ -34,6 +34,17 @@ Added
   is re-signed in place. A retry is a no-op as a whole; a retry of an identity key a later rotation superseded
   leaves its signed prekey alone. The bare upload is unchanged. Closes the server side of the audit's
   identity-key swap race (companion review R13, R14; todo T5).
+- Identity key chaining (`IDENTITY_CHAIN.md`, migration `0015`): `IdentityKey.prev_key_id` and `signature`,
+  null for a root key and for keys rotated before this release; `update_active_ik` stores them when the upload
+  carries both (`InvalidIdentityKeyChain` for one without the other or a predecessor the user does not hold);
+  both bundle fetches return `identity_key_chain`, the chain from its start to the bundle's key, read in the same
+  locked transaction; `identity_key_chain(user, key_id)` and `fetch_identity_key_chain(data)` for a receiver that
+  meets a key it has not seen; the login bundle carries the two fields on every identity key. A peer that pinned
+  one key of the chain accepts later keys without a second verification; the server cannot forge the chain, which
+  it stores but does not sign. Closes the server side of the audit's A1 (companion review R1).
+- `StickProtocol(..., identity_mode='warn')`: `off`, `warn` or `enforce`, served in the login bundle as
+  `identity_mode`, so the integrator moves the clients from warning to blocking on an unverified identity change
+  with a setting and no app release.
 - `process_standard_sender_keys` accepts, per recipient one-time id, either the sender key string as before or
   `{'key', 'for_user', 'identity_key_id'}` naming the recipient's identity key the pairwise session was built
   against, or `identity_key_public` in place of the id (what a session record holds); the row links that

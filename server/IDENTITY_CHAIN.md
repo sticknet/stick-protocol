@@ -1,0 +1,88 @@
+# Identity key chain
+
+How a Stick protocol server stores and serves the link between a user's successive identity keys, so that a peer
+who verified one of them can accept later ones without a second verification. Server library 1.4.0.
+
+## Why
+
+A user's identity key rotates. Before 1.4.0 a peer learned the current key from the server and had no way to tell
+a rotation from a substitution: a server (or anyone holding the server's keys) could hand out a key of its own.
+With chaining, each new identity key carries the previous key's signature over it, so a peer that pinned any key
+of the chain can check that every later key descends from it. Only the first key ever needs to be verified out of
+band (the safety number on the profile screen).
+
+## Storage
+
+`IdentityKey` has two nullable columns since migration `0015`:
+
+- `prev_key_id`: the `key_id` of the identity key this one replaced, within the same user.
+- `signature`: base64 of the previous key's signature over this key, 64 bytes, 88 characters.
+
+Both are null for a root key (the key uploaded at registration) and for keys rotated by clients older than the
+chaining release, which did not sign. A key's chain fields are written when the key is created and never changed.
+
+## What is signed
+
+The previous identity key signs, with XEdDSA as `Curve.calculateSignature` does, the UTF-8 bytes of
+
+```
+"stick-ik-rotation|" + new key id in decimal + "|" + new public key in base64 + "|" + timestamp
+```
+
+where the public key is the base64 string uploaded as `public` (the 33-byte serialised key, standard base64, no
+line breaks) and `timestamp` is the decimal digits of the key's unix-millisecond timestamp, exactly the characters
+the server stores and returns in `timestamp` (a client that uploads the timestamp as a JSON number signs its
+decimal digits; nothing else, no sign, no exponent, no leading zeros). The id is the decimal digits of the stored
+integer, as the server returns it in `id`; the server refuses an upload whose id is spelled otherwise (`"02"`), so
+what a client signs is always what a peer reads back. A peer rebuilds
+the message from the chain entry it received and verifies with the previous entry's public part,
+`Curve.verifySignature`. The server stores the signature and does not verify it: it has no XEdDSA implementation,
+and a server that could forge the chain is exactly what the chain protects against. It does check the shape: 64
+bytes of base64.
+
+## Upload
+
+`StickProtocol.update_active_ik` takes `prev_key_id` and `signature` beside the key: both or neither, and the
+previous key must be another identity key of the user, else `InvalidIdentityKeyChain` and nothing is written. The
+rest of the upload (embedded signed prekey, retries, conflicts) is unchanged. A retry of a known key keeps what
+was stored.
+
+## Reading the chain
+
+`identity_key_chain(user, key_id)` walks `prev_key_id` from `key_id` back to a key with no predecessor and
+returns the keys oldest first, each as `{id, public, prev_key_id, signature, timestamp}`. A link to a key the user
+does not hold, or a loop, ends the walk there; neither occurs through `update_active_ik`.
+
+- Both bundle fetches return `identity_key_chain`, the chain ending at the bundle's identity key, read in the same
+  locked transaction as the key itself.
+- `fetch_identity_key_chain({'user_id', 'key_id'?})` serves a receiver that met an identity key it had not seen
+  (inside a prekey message, or in a bundle whose active key has since moved on): the chain up to `key_id`, or to
+  the active key without it. `{'exists': False}` for an unknown user; an empty chain for a key the user does not
+  hold. The integrating server decides who may ask, as for bundles.
+
+A user whose active key was rotated by an older client has a chain of one key, that key: for peers it is a new
+root. The next chained rotation continues from it. During the transition, while one device of an account runs the
+new app and another the old one, a rotation by the old device therefore shows at peers as an identity change
+without a chain; this is why the clients ship with `identity_mode` `warn`, and why `enforce` waits until the
+release has reached most users. The server does not refuse such a rotation: an older device that could no longer
+rotate would keep its key indefinitely, and the warning is the lesser cost.
+
+## Identity mode
+
+`StickProtocol(..., identity_mode=...)` is `off`, `warn` (default) or `enforce`; the login bundle carries it as
+`identity_mode`. It tells the clients what to do when a contact's key changes without a valid chain from the key
+they trust: accept silently, show the change and keep sending, or refuse to send until the user accepts. The server
+does not act on it. The integrating server reads it from a setting, so moving from `warn` to `enforce` is a config
+change, not an app release.
+
+## Two devices
+
+Two devices of one account may rotate independently from the same key, each signing its new key with the one it
+held. The server stores both; the active key is the last one activated, and its chain is followed along its own
+predecessors. A peer that pinned an earlier key verifies either branch. The retired branch's key stays readable
+through `fetch_identity_key_chain` with its `key_id`, for messages that were encrypted to it.
+
+## What stays the same
+
+Bundles, rotations and the login bundle without the new fields behave as before; a client that ignores
+`identity_key_chain`, `prev_key_id`, `signature` and `identity_mode` sees no difference.
