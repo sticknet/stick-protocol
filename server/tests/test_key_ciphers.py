@@ -9,7 +9,7 @@ from django.test import TestCase
 
 from stick_protocol.models import IdentityKey, PreKey, SignedPreKey
 from stick_protocol.stick_protocol import (KEY_CIPHER_V1_LENGTH, KEY_CIPHER_V2_LENGTH, KEY_CIPHER_V2_MARKER,
-                                           StickProtocol, is_key_salt, key_cipher_version)
+                                           StickProtocol, is_key_salt, key_cipher_format, key_cipher_version)
 from tests.groups.models import Group
 from tests.users.models import Device, User
 
@@ -70,8 +70,13 @@ class TestCipherFormats(TestCase):
 
     def test_the_two_formats_are_told_apart_by_length_and_marker(self):
         self.assertEqual(key_cipher_version(v1_cipher()), 1)
+        self.assertEqual(key_cipher_format(v1_cipher()), (1, None))
         self.assertEqual(key_cipher_version(v2_cipher()), 2)
-        self.assertEqual(key_cipher_version(v2_cipher(parameter_set=0x02)), 2)
+        self.assertEqual(key_cipher_format(v2_cipher()), (2, 0x01))
+        self.assertEqual(key_cipher_format(v2_cipher(parameter_set=0x02)), (2, 0x02))
+        # A parameter set no client knows is not a cipher anyone could decrypt.
+        self.assertEqual(key_cipher_format(v2_cipher(parameter_set=0x03)), (None, None))
+        self.assertEqual(key_cipher_format(v2_cipher(parameter_set=0x00)), (None, None))
         # The marker alone is not enough: a v1 cipher whose random IV starts with 0x02 is still 64 bytes.
         self.assertEqual(key_cipher_version(b64(bytes([KEY_CIPHER_V2_MARKER]) + bytes(63))), 1)
         # A v2-length blob without the marker, the pre-fix 61-byte shape, and junk are neither.
@@ -160,6 +165,45 @@ class TestUpgradeKeyCiphers(TestCase):
         self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': False, 'reason': 'salt_mismatch'})
         self.assertUnchanged()
 
+    def test_two_parameter_sets_or_an_unknown_one_are_the_wrong_format(self):
+        data = v2_submission(self.user)
+        data['pre_keys'][-1]['cipher'] = v2_cipher(parameter_set=0x02)
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': False, 'reason': 'wrong_format'})
+        data = v2_submission(self.user)
+        data['identity_keys'][0]['cipher'] = v2_cipher(parameter_set=0x09)
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user)['reason'], 'wrong_format')
+        self.assertUnchanged()
+        # One account, one set: a whole submission on the fallback set is fine.
+        data = v2_submission(self.user)
+        for group in ('pre_keys', 'signed_pre_keys', 'identity_keys'):
+            for entry in data[group]:
+                entry['cipher'] = v2_cipher(entry['id'] + 100, parameter_set=0x02)
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': True})
+
+    def test_a_pre_key_pruned_between_the_read_and_the_write_does_not_break_the_upgrade(self):
+        # The retention job deletes under its own row locks; a row read here can be gone when it is written.
+        data = v2_submission(self.user)
+        original = PreKey.objects.filter
+        state = {'pruned': False}
+
+        def filter_then_prune(*args, **kwargs):
+            queryset = original(*args, **kwargs)
+            if not state['pruned'] and kwargs.get('user') is not None:
+                state['pruned'] = True
+                # After the read of this user's rows but before any write: delete one as the job would.
+                original(user=self.user, key_id=2).delete()
+            return queryset
+
+        PreKey.objects.filter = filter_then_prune
+        try:
+            # The deleted row was in the read set (values_list is lazy; force the order the code uses).
+            result = self.protocol.upgrade_key_ciphers(data, self.user)
+        finally:
+            PreKey.objects.filter = original
+        self.assertEqual(result, {'success': True})
+        self.assertFalse(PreKey.objects.filter(user=self.user, key_id=2).exists())
+        self.assertTrue(all(key_cipher_version(c) == 2 for c, _ in stored(self.user).values()))
+
     def test_malformed_entries_are_incomplete_not_errors(self):
         for bad in ({'cipher': v2_cipher(), 'salt': salt()}, {'id': 'x', 'cipher': v2_cipher(), 'salt': salt()},
                     {'id': 1}, 'not an object', None):
@@ -198,6 +242,27 @@ class TestPasswordChangeAcceptsBothFormats(TestCase):
         data = {'current_pass': PASSWORD, 'new_pass': new_pass, 'new_salt': salt(0x99), 'pre_keys': entries(PreKey),
                 'signed_pre_keys': entries(SignedPreKey), 'identity_keys': entries(IdentityKey)}
         return self.protocol.process_reencrypted_keys(data, self.user)
+
+    def test_junk_or_mixed_formats_in_a_password_change_are_refused_before_anything_is_stored(self):
+        before = stored(self.user)
+        for cipher_of, why in ((lambda k: 'not a cipher', 'junk'), (lambda k: b64(bytes(40)), 'neither length'),
+                               (lambda k: v2_cipher(k, parameter_set=0x07), 'unknown parameter set'),
+                               (lambda k: v1_cipher(k) if k % 2 else v2_cipher(k), 'mixed formats'),
+                               (lambda k: 5, 'not a string')):
+            self.assertEqual(self.change(cipher_of), {'success': False, 'reason': 'wrong_format'}, why)
+        self.assertEqual(stored(self.user), before)
+        self.assertTrue(User.objects.get(pk=self.user.pk).check_password(PASSWORD))
+
+    def test_a_v2_password_change_needs_one_salt_but_a_v1_change_has_one_per_key(self):
+        entries = lambda model, cipher_of, salt_of: [{'id': k, 'cipher': cipher_of(k), 'salt': salt_of(k)}
+                                                     for k in model.objects.filter(user=self.user).values_list('key_id', flat=True)]
+        def change(cipher_of, salt_of):
+            data = {'current_pass': PASSWORD, 'new_pass': 'new-hash', 'new_salt': salt(0x99),
+                    'pre_keys': entries(PreKey, cipher_of, salt_of), 'signed_pre_keys': entries(SignedPreKey, cipher_of, salt_of),
+                    'identity_keys': entries(IdentityKey, cipher_of, salt_of)}
+            return self.protocol.process_reencrypted_keys(data, self.user)
+        self.assertEqual(change(v2_cipher, lambda k: salt(k)), {'success': False, 'reason': 'salt_mismatch'})
+        self.assertEqual(change(v1_cipher, lambda k: salt(k)), {'success': True}, 'v1 salts differ per key by design')
 
     def test_v1_and_v2_sets_are_both_accepted_and_the_password_changes(self):
         self.assertEqual(self.change(lambda key_id: v1_cipher(key_id)), {'success': True})

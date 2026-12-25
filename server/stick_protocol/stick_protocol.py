@@ -30,6 +30,10 @@ from .models import IdentityKey, SignedPreKey, PreKey, EncryptionSenderKey, Decr
 KEY_CIPHER_V1_LENGTH = 64
 KEY_CIPHER_V2_LENGTH = 62
 KEY_CIPHER_V2_MARKER = 0x02
+# Argon2id parameter sets a v2 cipher may name (KEY_BACKUP.md): 0x01 is 64 MiB, 3 passes, 4 lanes; 0x02 is 32 MiB,
+# 4 passes, 4 lanes. A cipher naming any other set is not a v2 cipher: no client could derive its key. Adding a set
+# means releasing the library first, so the server accepts the new ciphers before any client writes them.
+KEY_CIPHER_V2_PARAMETER_SETS = (0x01, 0x02)
 KEY_SALT_LENGTH = 32
 
 
@@ -42,16 +46,24 @@ def _b64(value):
         return None
 
 
-def key_cipher_version(cipher):
-    """1 or 2 for a private-key cipher in one of the two formats above, None for anything else."""
+def key_cipher_format(cipher):
+    """
+    `(1, None)` for a v1 cipher, `(2, parameter_set)` for a v2 cipher naming a known Argon2id parameter set, and
+    `(None, None)` for anything else, including a 62-byte blob with an unknown set.
+    """
     raw = _b64(cipher)
     if raw is None:
-        return None
+        return None, None
     if len(raw) == KEY_CIPHER_V1_LENGTH:
-        return 1
-    if len(raw) == KEY_CIPHER_V2_LENGTH and raw[0] == KEY_CIPHER_V2_MARKER:
-        return 2
-    return None
+        return 1, None
+    if len(raw) == KEY_CIPHER_V2_LENGTH and raw[0] == KEY_CIPHER_V2_MARKER and raw[1] in KEY_CIPHER_V2_PARAMETER_SETS:
+        return 2, raw[1]
+    return None, None
+
+
+def key_cipher_version(cipher):
+    """1 or 2 for a private-key cipher in one of the two formats above, None for anything else."""
+    return key_cipher_format(cipher)[0]
 
 
 def is_key_salt(salt):
@@ -824,11 +836,14 @@ class StickProtocol():
         application data) before this method has returned success, and should run the whole password change in the
         same transaction. Failed checks count towards the same attempt limit as `verify_password_and_get_keys`.
 
-        The ciphers may be in either format: a client on backup format v2 re-encrypts under the new password in
-        v2, an older client in v1. The completeness check and the writes happen under the user's row lock, so a key
-        another device uploads meanwhile is either covered or makes the change fail, never left behind.
+        The ciphers may be in either format, all in the same one: a client on backup format v2 re-encrypts under
+        the new password in v2 with a fresh backup salt in every row, an older client in v1. Each cipher must be a
+        well-formed cipher of its format and each salt 32 bytes; nothing else is ever stored. The completeness
+        check and the writes happen under the user's row lock, so a key another device uploads meanwhile is either
+        covered or makes the change fail, never left behind.
 
-        Returns `{'success': True}` or `{'success': False, 'reason': <'wrong_password' | 'incomplete'>}`.
+        Returns `{'success': True}` or `{'success': False, 'reason': <'wrong_password' | 'incomplete' |
+        'wrong_format' | 'salt_mismatch'>}`; the last two as in `upgrade_key_ciphers`.
         """
         if not user.check_password(data['current_pass']):
             return {'success': False, 'reason': 'wrong_password'}
@@ -861,8 +876,9 @@ class StickProtocol():
         stays decryptable on its own because it carries its salt.
 
         Returns `{'success': True}` or `{'success': False, 'reason': <'wrong_password' | 'incomplete' |
-        'wrong_format' | 'salt_mismatch'>}`. `wrong_format` is a cipher that is not v2 or a salt that is not 32
-        bytes; `salt_mismatch` is more than one salt in the submission.
+        'wrong_format' | 'salt_mismatch'>}`. `wrong_format` is a cipher that is not v2 or that names an unknown
+        Argon2id parameter set, a submission naming more than one parameter set, or a salt that is not 32 bytes;
+        `salt_mismatch` is more than one salt in a v2 submission.
         """
         if not user.check_password(data['current_pass']):
             return {'success': False, 'reason': 'wrong_password'}
@@ -880,11 +896,15 @@ class StickProtocol():
     def _submitted_key_ciphers(cls, data, require_version=None):
         """
         Indexes the submitted ciphers by model and key id without touching the database. Returns
-        `(submitted, None)` or `(None, reason)`. With `require_version`, every cipher must be in that format and
-        every salt must be a 32-byte salt, all of them the same one.
+        `(submitted, None)` or `(None, reason)`.
+
+        Every cipher must be a well-formed v1 or v2 cipher and every salt a 32-byte salt, all ciphers in one
+        format (`require_version` names which, when it matters); a v2 submission must name one Argon2id parameter
+        set and carry one salt, the account's backup salt. `wrong_format` for any of these, except more than one
+        salt, which is `salt_mismatch`. An entry without a usable id, cipher or salt is `incomplete`.
         """
         submitted = {}
-        salts = set()
+        versions, parameter_sets, salts = set(), set(), set()
         for name, model in cls.KEY_GROUPS:
             by_id = {}
             for key in data.get(name, None) or []:
@@ -892,14 +912,21 @@ class StickProtocol():
                     key_id, cipher, salt = int(key['id']), key['cipher'], key['salt']
                 except (KeyError, TypeError, ValueError):
                     return None, 'incomplete'
-                if require_version is not None:
-                    if key_cipher_version(cipher) != require_version or not is_key_salt(salt):
-                        return None, 'wrong_format'
-                    salts.add(salt)
+                version, parameter_set = key_cipher_format(cipher)
+                if version is None or not is_key_salt(salt):
+                    return None, 'wrong_format'
+                versions.add(version)
+                parameter_sets.add(parameter_set)
+                salts.add(salt)
                 by_id[key_id] = {'cipher': cipher, 'salt': salt}
             submitted[model] = by_id
-        if len(salts) > 1:
-            return None, 'salt_mismatch'
+        if len(versions) > 1 or (require_version is not None and versions - {require_version}):
+            return None, 'wrong_format'
+        if versions == {2}:
+            if len(parameter_sets) > 1:
+                return None, 'wrong_format'
+            if len(salts) > 1:
+                return None, 'salt_mismatch'
         return submitted, None
 
     @classmethod
@@ -908,17 +935,20 @@ class StickProtocol():
         To be called under the user's row lock. Refuses, writing nothing, unless every key the user has stored at
         this moment is in `submitted`; then replaces cipher and salt of every row. Submitted ids the user does not
         hold are ignored. Returns None or a reason.
+
+        Rows are written with queryset updates rather than saved: the retention job deletes used PreKeys under
+        their own row locks without taking the user's, so a row read here can be gone by the time it is written,
+        and a save with `update_fields` on a vanished row raises. An update touching no row is the right outcome,
+        a pruned PreKey needs no cipher.
         """
-        rows = {model: list(model.objects.filter(user=user)) for _, model in cls.KEY_GROUPS}
+        rows = {model: list(model.objects.filter(user=user).values_list('pk', 'key_id')) for _, model in cls.KEY_GROUPS}
         for model, records in rows.items():
-            if any(record.key_id not in submitted[model] for record in records):
+            if any(key_id not in submitted[model] for _, key_id in records):
                 return 'incomplete'
         for model, records in rows.items():
-            for record in records:
-                key = submitted[model][record.key_id]
-                record.cipher = key['cipher']
-                record.salt = key['salt']
-                record.save(update_fields=['cipher', 'salt'])
+            for pk, key_id in records:
+                key = submitted[model][key_id]
+                model.objects.filter(pk=pk).update(cipher=key['cipher'], salt=key['salt'])
         return None
 
     @classmethod
