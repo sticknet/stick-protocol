@@ -1,11 +1,10 @@
 /*
- *  Copyright © 2018-2022 Sticknet.
+ *  Copyright © 2018-2026 Sticknet.
  *
  *  This source code is licensed under the GPLv3 license found in the
  *  LICENSE file in the root directory of this source tree.
  */
 
-import type { TDecryptionSenderKey } from './Keys';
 
 /**
  *  This class contains common handler methods needed for the StickProtocol client-side. These handlers may differ
@@ -13,15 +12,19 @@ import type { TDecryptionSenderKey } from './Keys';
  *  using Java/Kotlin/Swift/Objective-C or any other programming language. This file is an example implementation of
  *  the StickProtocolHandlers in TypeScript.
  *
+ *  Wire contract: see README.md next to this file. Request bodies are written here in camelCase and the `axios`
+ *  instance the integrator supplies converts them to snake_case; query strings are not converted, and the server
+ *  reads both spellings. Responses arrive camelCased by the same instance.
+ *
  *  @author Omar Basem
  */
 
 export type StickProtocol = {
-    initPairwiseSession: (bundle: any) => Promise<void>;
+    initPairwiseSession: (bundle: any) => Promise<boolean | void>;
     getSenderKey: (userId: string, memberId: string, stickId: string, encrypt: boolean) => Promise<any>;
     createStickySession: (userId: string, stickId: string) => Promise<any>;
     sessionExists: (memberId: string, stickId: string) => Promise<boolean>;
-    reinitMyStickySession: (userId: string, senderKey: any) => Promise<void>;
+    reinitMyStickySession: (userId: string, senderKey: any) => Promise<boolean | void>;
     initStickySession: (memberId: string, stickId: string, key: string, identityKeyId: number) => Promise<void>;
     pairwiseSessionExists: (oneTimeId: string) => Promise<boolean>;
     generatePreKeys: (nextPreKeyId: number, count: number) => Promise<any>;
@@ -29,7 +32,7 @@ export type StickProtocol = {
     ratchetChain: (userId: string, stickId: string, steps: number) => Promise<void>;
     refreshSignedPreKey: () => Promise<any>;
     refreshIdentityKey: () => Promise<any>;
-    initStandardGroupSession: (oneTimeId: string, stickId: string, senderKey: any) => Promise<void>;
+    initStandardGroupSession: (oneTimeId: string, stickId: string, senderKey: string) => Promise<void>;
 };
 
 export type StickProtocolHandlersData = {
@@ -40,9 +43,103 @@ export type StickProtocolHandlersData = {
     token: string;
 };
 
-interface FetchSKResponse {
-    partyExists: boolean;
-    senderKey?: TDecryptionSenderKey;
+/** How a member is identified in `uploadPendingKey`: by their user id or by a one-time id of one of their devices. */
+export type MemberIdKind = 'user' | 'oneTime';
+
+/** The sender key as `fetch-sk` returns it: `id` and `step` only for the caller's own key. */
+export type TFetchedSenderKey = {
+    key: string;
+    identityKeyId: number;
+    id?: number;
+    step?: number;
+};
+
+/** A party member as `getStickId` accepts it: an object with an id, or the id itself. */
+export type MemberRef = { id: string } | string;
+
+/** The party types the server's `get_stick_id` distinguishes. `self` is kept for callers that used it. */
+export type PartyType = 'group' | 'multi' | 'individual' | 'self';
+
+/**
+ * Thrown when the server's response does not have the shape the handlers rely on. The message names the endpoint
+ * and the field, never the content, so it is safe to report.
+ */
+export class StickProtocolHandlersError extends Error {
+    readonly endpoint: string;
+    readonly field: string;
+
+    constructor(endpoint: string, field: string, expected: string) {
+        super(`${endpoint}: expected ${field} to be ${expected}`);
+        this.name = 'StickProtocolHandlersError';
+        this.endpoint = endpoint;
+        this.field = field;
+    }
+}
+
+function isObject(value: unknown): value is Record<string, any> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function expectObject(endpoint: string, value: unknown, field: string): Record<string, any> {
+    if (!isObject(value)) throw new StickProtocolHandlersError(endpoint, field, 'an object');
+    return value;
+}
+
+function expectString(endpoint: string, value: unknown, field: string): string {
+    if (typeof value !== 'string' || value.length === 0) throw new StickProtocolHandlersError(endpoint, field, 'a non-empty string');
+    return value;
+}
+
+function expectStringArray(endpoint: string, value: unknown, field: string): string[] {
+    if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+        throw new StickProtocolHandlersError(endpoint, field, 'a list of ids');
+    }
+    return value;
+}
+
+function expectNumber(endpoint: string, value: unknown, field: string): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new StickProtocolHandlersError(endpoint, field, 'a number');
+    return value;
+}
+
+function expectBoolean(endpoint: string, value: unknown, field: string): boolean {
+    if (typeof value !== 'boolean') throw new StickProtocolHandlersError(endpoint, field, 'a boolean');
+    return value;
+}
+
+function optionalNumber(endpoint: string, value: unknown, field: string): number {
+    return value === undefined || value === null ? 0 : expectNumber(endpoint, value, field);
+}
+
+/**
+ * A PreKeyBundle as the server returns it: every field the handlers read, and every field the native library reads
+ * from it (`initPairwiseSession` builds a Signal PreKeyBundle from `localId`, `signedPreKeyId`, `signedPreKey`,
+ * `signature`, `identityKey`, and `preKeyId`/`preKey` when the server had a one-time PreKey to hand out; a bundle
+ * from an exhausted pool has neither). `userId` is the address the session is stored under.
+ */
+function expectBundle(endpoint: string, value: unknown, field: string): Record<string, any> {
+    const bundle = expectObject(endpoint, value, field);
+    expectString(endpoint, bundle.userId, `${field}.userId`);
+    expectNumber(endpoint, bundle.localId, `${field}.localId`);
+    expectNumber(endpoint, bundle.identityKeyId, `${field}.identityKeyId`);
+    expectString(endpoint, bundle.identityKey, `${field}.identityKey`);
+    expectNumber(endpoint, bundle.signedPreKeyId, `${field}.signedPreKeyId`);
+    expectString(endpoint, bundle.signedPreKey, `${field}.signedPreKey`);
+    expectString(endpoint, bundle.signature, `${field}.signature`);
+    if (bundle.preKeyId === null) delete bundle.preKeyId;
+    if (bundle.preKey === null) delete bundle.preKey;
+    if (bundle.preKeyId !== undefined || bundle.preKey !== undefined) {
+        expectNumber(endpoint, bundle.preKeyId, `${field}.preKeyId`);
+        expectString(endpoint, bundle.preKey, `${field}.preKey`);
+    }
+    return bundle;
+}
+
+const memberIds = (members: MemberRef[] | null | undefined): string[] =>
+    (members ?? []).map((member) => (typeof member === 'string' ? member : member.id)).filter((id) => id != null);
+
+function isNotFound(error: any): boolean {
+    return isObject(error) && isObject(error.response) && error.response.status === 404;
 }
 
 export default class StickProtocolHandlers {
@@ -64,11 +161,26 @@ export default class StickProtocolHandlers {
         this.httpConfig = { headers: { Authorization: data.token } };
     }
 
+    private get(path: string, params: Record<string, any>) {
+        return this.axios.get(`${this.URL}${path}`, { ...this.httpConfig, params });
+    }
+
+    private post(path: string, body: any) {
+        return this.axios.post(`${this.URL}${path}`, body, this.httpConfig);
+    }
+
+    /**
+     * The stick id to encrypt with for a party, uploading the sender keys its members lack and syncing the chain.
+     *
+     * `type` is `group` (one group, `groups[0]`), `multi` (any set of groups and connections, or with `isProfile`
+     * the caller's connections plus the caller), or `individual` (the caller alone; `self` is the same). `groups`
+     * and `connections` may be null when the type does not read them.
+     */
     async getStickId(
-        groups: Array<{ id: string } | string>,
-        connections: Array<{ id: string } | string>,
-        isProfile: boolean,
-        type: 'group' | 'multi' | 'self',
+        groups: MemberRef[] | null,
+        connections: MemberRef[] | null,
+        isProfile: boolean | null,
+        type: PartyType,
         providedPartyId: string | null = null
     ) {
         const userId = this.userId;
@@ -77,21 +189,20 @@ export default class StickProtocolHandlers {
 
         if (type === 'multi') {
             if (!isProfile) {
-                groupsIds = groups.map((group) => (typeof group === 'string' ? group : group.id));
-                connectionsIds = connections.map((connection) => (typeof connection === 'string' ? connection : connection.id));
+                groupsIds = memberIds(groups);
+                connectionsIds = memberIds(connections);
             } else {
-                connectionsIds = connections.map((connection) => (typeof connection === 'string' ? connection : connection.id));
+                connectionsIds = memberIds(connections);
                 connectionsIds.push(userId);
             }
         } else if (type === 'group') {
-            groupsIds = [typeof groups[0] === 'string' ? groups[0] : groups[0].id];
+            groupsIds = memberIds(groups).slice(0, 1);
+            if (groupsIds.length === 0) throw new StickProtocolHandlersError('getStickId', 'groups', 'one group for type group');
         } else if (type === 'self') {
             connectionsIds = [userId];
         }
 
-        connectionsIds = connectionsIds.filter((id) => id !== null);
-
-        let body: any = {
+        const body: any = {
             groupsIds,
             connectionsIds,
             isSticky: true,
@@ -100,48 +211,70 @@ export default class StickProtocolHandlers {
         };
         if (providedPartyId) body.partyId = providedPartyId;
 
-        const res = await this.axios.post(`${this.URL}/api/fetch-uploaded-sks/`, body, this.httpConfig);
-        const stickId = res.data.stickId;
-        const partyId = res.data.partyId;
-        const usersId = res.data.bundlesToFetch;
+        const res = await this.post('/api/fetch-uploaded-sks/', body);
+        const data = expectObject('fetch-uploaded-sks', res.data, 'response');
+        const stickId = expectString('fetch-uploaded-sks', data.stickId, 'stickId');
+        const partyId = data.partyId;
+        const usersId = data.bundlesToFetch === undefined ? [] : expectStringArray('fetch-uploaded-sks', data.bundlesToFetch, 'bundlesToFetch');
 
         if (usersId.length > 0) {
             await this.uploadSenderKeys(stickId, usersId);
         }
 
-        await this.syncChain(res.data.step, stickId);
+        await this.syncChain(optionalNumber('fetch-uploaded-sks', data.step, 'step'), stickId);
 
         return { partyId, stickId, groupsIds, connectionsIds };
     }
 
+    /**
+     * Fetches the PreKeyBundles of `usersId` (or of the members of `groupId`), builds a pairwise session with each
+     * and uploads a sender key of `stickId` for each. The stick id goes with the bundle request, so the server can
+     * apply the session rule: members of a Party who are neither connected nor in a common group with the caller
+     * are still participants of the session.
+     */
     async uploadSenderKeys(stickId: string, usersId: string[] | null = null, groupId: string | null = null) {
-        const data = usersId ? { usersId } : { groupId };
-        const bundlesRes = await this.axios.post(`${this.URL}/api/fetch-pkbs/`, data, this.httpConfig);
-        const { bundles } = bundlesRes.data;
-        usersId = bundlesRes.data.usersId;
+        const data: any = usersId ? { usersId, stickId } : { groupId, stickId };
+        const bundlesRes = await this.post('/api/fetch-pkbs/', data);
+        const response = expectObject('fetch-pkbs', bundlesRes.data, 'response');
+        const bundles = expectObject('fetch-pkbs', response.bundles, 'bundles');
+        const members = expectStringArray('fetch-pkbs', response.usersId, 'usersId');
         const keys: any = {};
 
-        for (let i = 0; i < usersId!.length; i++) {
-            const memberId = usersId![i];
-            await this.StickProtocol.initPairwiseSession(bundles[memberId]);
-            const preKeyId = bundles[memberId].preKeyId;
-            const identityKeyId = bundles[memberId].identityKeyId;
+        for (const memberId of members) {
+            const bundle = expectBundle('fetch-pkbs', bundles[memberId], `bundles.${memberId}`);
+            await this.StickProtocol.initPairwiseSession(bundle);
+            const preKeyId = bundle.preKeyId;
+            const identityKeyId = bundle.identityKeyId;
 
             if (memberId === this.userId) {
-                const encryptionSenderKey = await this.StickProtocol.createStickySession(this.userId, stickId);
+                // The native library answers null when it could not create the session; nothing is uploaded then.
+                const encryptionSenderKey = expectObject('createStickySession', await this.StickProtocol.createStickySession(this.userId, stickId), 'sender key');
+                expectNumber('createStickySession', encryptionSenderKey.id, 'sender key.id');
+                expectString('createStickySession', encryptionSenderKey.key, 'sender key.key');
                 encryptionSenderKey['preKeyId'] = preKeyId;
                 encryptionSenderKey['identityKeyId'] = identityKeyId;
                 encryptionSenderKey['stickId'] = stickId;
                 keys[memberId] = encryptionSenderKey;
             } else {
-                const key = await this.StickProtocol.getSenderKey(this.userId, memberId, stickId, true);
+                const key = expectString('getSenderKey', await this.StickProtocol.getSenderKey(this.userId, memberId, stickId, true), 'sender key');
                 keys[memberId] = { identityKeyId, preKeyId, key, stickId, forUser: memberId };
             }
         }
 
-        await this.axios.post(`${this.URL}/api/upload-sks/`, { keys, usersId }, this.httpConfig);
+        await this.post('/api/upload-sks/', { keys, usersId: members });
     }
 
+    /**
+     * Whether a sticky session of `memberId` for `stickId` is available, fetching and installing its sender key
+     * when it is not yet.
+     *
+     * `fetchingSenderKeys` is the integrator's map of sender keys for which a request to the owner is pending, keyed
+     * by `stickId + memberId`. The flag is set when the server answers that the key is pending and stays set until
+     * the owner's upload arrives; the integrator's listener for that event must call `senderKeyReceived` (or clear
+     * the entry) before calling this method again. Every other outcome clears the flag here, including a thrown
+     * request error and a malformed answer, so a failed request never leaves a session marked pending for good.
+     * Only a `senderKey` that is absent or null means pending; any other value must be the key.
+     */
     async canDecrypt(
         entityId: string,
         stickId: string,
@@ -150,58 +283,77 @@ export default class StickProtocolHandlers {
         successCallback: () => void,
         pendingCallback: () => void
     ): Promise<{ canDecrypt: boolean; partyExists: boolean }> {
-        let canDecrypt = true;
-        let data: FetchSKResponse = { partyExists: true };
+        const flag = stickId + memberId;
         const sessionExists = await this.StickProtocol.sessionExists(memberId, stickId);
-
-        if (!sessionExists) {
-            const body = { stickId, memberId, isInvitation: `${entityId}`.includes('invitation') };
-
-            if (!this.httpConfig.headers.Authorization) {
-                pendingCallback();
-                return { canDecrypt: false, partyExists: true };
-            }
-
-            if (!fetchingSenderKeys[stickId + memberId]) {
-                fetchingSenderKeys[stickId + memberId] = true;
-                const response = await this.axios.post(`${this.URL}/api/fetch-sk/`, body, this.httpConfig);
-                data = { ...data, ...response.data };
-
-                if (!data.partyExists) {
-                    return { canDecrypt: false, partyExists: false };
-                }
-
-                const senderKey = data.senderKey;
-
-                if (!senderKey) {
-                    pendingCallback();
-                    canDecrypt = false;
-                } else {
-                    fetchingSenderKeys[stickId + memberId] = false;
-                    if (memberId !== this.userId) {
-                        await this.StickProtocol.initStickySession(memberId, stickId, senderKey.key, senderKey.identityKeyId);
-                    } else {
-                        senderKey.stickId = stickId;
-                        await this.StickProtocol.reinitMyStickySession(this.userId, senderKey);
-                    }
-                    successCallback();
-                }
-            } else {
-                pendingCallback();
-                return { canDecrypt: false, partyExists: true };
-            }
-        } else {
+        if (sessionExists) {
             successCallback();
+            return { canDecrypt: true, partyExists: true };
         }
 
-        return { canDecrypt, partyExists: true };
+        if (!this.httpConfig.headers.Authorization) {
+            pendingCallback();
+            return { canDecrypt: false, partyExists: true };
+        }
+
+        if (fetchingSenderKeys[flag]) {
+            // A request to the owner is already pending; wait for the received-keys event.
+            pendingCallback();
+            return { canDecrypt: false, partyExists: true };
+        }
+
+        fetchingSenderKeys[flag] = true;
+        let partyExists: boolean;
+        let senderKey: Record<string, any> | null;
+        try {
+            const body = { stickId, memberId, isInvitation: `${entityId}`.includes('invitation') };
+            const response = await this.post('/api/fetch-sk/', body);
+            const data = expectObject('fetch-sk', response.data, 'response');
+            partyExists = expectBoolean('fetch-sk', data.partyExists, 'partyExists');
+            senderKey = data.senderKey == null ? null : expectObject('fetch-sk', data.senderKey, 'senderKey');
+        } catch (error) {
+            fetchingSenderKeys[flag] = false;
+            throw error;
+        }
+
+        if (!partyExists) {
+            fetchingSenderKeys[flag] = false;
+            return { canDecrypt: false, partyExists: false };
+        }
+
+        if (senderKey === null) {
+            // The owner has been asked for the key; the flag stays set until it arrives.
+            pendingCallback();
+            return { canDecrypt: false, partyExists: true };
+        }
+
+        fetchingSenderKeys[flag] = false;
+        const key = expectString('fetch-sk', senderKey.key, 'senderKey.key');
+        const identityKeyId = expectNumber('fetch-sk', senderKey.identityKeyId, 'senderKey.identityKeyId');
+        if (memberId !== this.userId) {
+            await this.StickProtocol.initStickySession(memberId, stickId, key, identityKeyId);
+        } else {
+            // The caller's own key: the native library restores the chain from `id` and `step` as well, and reads
+            // both without checking, so they are checked here. Only the fields it reads are passed on.
+            const id = expectNumber('fetch-sk', senderKey.id, 'senderKey.id');
+            const step = expectNumber('fetch-sk', senderKey.step, 'senderKey.step');
+            const ownKey: TFetchedSenderKey & { stickId: string } = { id, key, identityKeyId, step, stickId };
+            await this.StickProtocol.reinitMyStickySession(this.userId, ownKey);
+        }
+        successCallback();
+        return { canDecrypt: true, partyExists: true };
+    }
+
+    /** To be called by the integrator's listener when the owner of a pending sender key has uploaded it. */
+    senderKeyReceived(fetchingSenderKeys: { [key: string]: boolean }, stickId: string, memberId: string) {
+        fetchingSenderKeys[stickId + memberId] = false;
     }
 
     async checkPairwiseSession(userId: string, oneTimeId: string) {
         const exists = await this.StickProtocol.pairwiseSessionExists(oneTimeId);
 
         if (!exists) {
-            const { data: pkb } = await this.axios.get(`${this.URL}/api/fetch-pkb/?id=${userId}&isSticky=false`, this.httpConfig);
+            const { data } = await this.get('/api/fetch-pkb/', { id: userId, isSticky: false });
+            const pkb = expectBundle('fetch-pkb', data, 'response');
             pkb.userId = oneTimeId;
             await this.StickProtocol.initPairwiseSession(pkb);
         }
@@ -209,23 +361,32 @@ export default class StickProtocolHandlers {
 
     async refillPreKeys(nextPreKeyId: number, count: number) {
         const preKeys = await this.StickProtocol.generatePreKeys(nextPreKeyId, count);
-        await this.axios.post(
-            `${this.URL}/api/upload-pre-keys/`,
-            { preKeys, nextPreKeyId: nextPreKeyId + count },
-            this.httpConfig
-        );
+        if (!Array.isArray(preKeys) || preKeys.length === 0) {
+            throw new StickProtocolHandlersError('generatePreKeys', 'preKeys', 'a non-empty list');
+        }
+        await this.post('/api/upload-pre-keys/', { preKeys, nextPreKeyId: nextPreKeyId + count });
     }
 
-    async uploadPendingKey(memberId: string, stickId: string) {
-        const { data: pkb } = await this.axios.get(`${this.URL}/api/fetch-pkb/?id=${memberId}`, this.httpConfig);
+    /**
+     * Answers a pending-key request: fetches the member's bundle for the session, builds a pairwise session and
+     * uploads a sender key of `stickId` encrypted to them.
+     *
+     * `memberIdKind` says whether `memberId` is a user id or a one-time id. A sticky session's sender key is only
+     * uploaded for a user id; one-time ids belong to standard sessions, whose keys `checkStandardSessionKeys`
+     * serves, so for them this method does nothing (before 1.3.0 it fetched a bundle for the id, which the server
+     * cannot resolve). When the kind is not given, the pre-1.3.0 heuristic (a 36-character id is a user id) is
+     * used; pass it explicitly, the heuristic is kept for callers that have not moved yet.
+     */
+    async uploadPendingKey(memberId: string, stickId: string, memberIdKind?: MemberIdKind) {
+        const isUser = memberIdKind ? memberIdKind === 'user' : memberId.length === 36;
+        if (!isUser || stickId.length < 36) return;
+
+        const { data } = await this.get('/api/fetch-pkb/', { id: memberId, isSticky: true, stickId });
+        const pkb = expectBundle('fetch-pkb', data, 'response');
         await this.StickProtocol.initPairwiseSession(pkb);
         const { preKeyId, identityKeyId } = pkb;
-
-        if (memberId.length === 36 && stickId.length >= 36) {
-            const key = await this.StickProtocol.getSenderKey(this.userId, memberId, stickId, true);
-            const body = { preKeyId, identityKeyId, key, stickId, forUser: memberId };
-            await this.axios.post(`${this.URL}/api/upload-sk/`, body, this.httpConfig);
-        }
+        const key = expectString('getSenderKey', await this.StickProtocol.getSenderKey(this.userId, memberId, stickId, true), 'sender key');
+        await this.post('/api/upload-sk/', { preKeyId, identityKeyId, key, stickId, forUser: memberId });
     }
 
     async syncChain(step: number, stickId: string) {
@@ -237,21 +398,38 @@ export default class StickProtocolHandlers {
         }
     }
 
-    async getActiveStickId(partyId: string) {
-        const res = await this.axios.post(`${this.URL}/api/get-active-stick-id/`, { partyId }, this.httpConfig);
-        return { stickId: res.data.stickId, step: res.data.step };
+    /**
+     * The active sticky session of a party the caller already has one for, and its chain step. `exists` is false
+     * when the server holds no sticky session of the caller for that party (it answers 404 since server library
+     * 1.3.1). The caller then gets a session through `getStickId` for the party (a group: `getStickId([groupId],
+     * null, false, 'group')`), which has the server choose the stick id and uploads the caller's sender key to
+     * every member who lacks it; `uploadSenderKeys` alone needs a stick id that was chosen that way.
+     */
+    async getActiveStickId(partyId: string): Promise<{ exists: boolean; stickId: string | null; step: number }> {
+        let res;
+        try {
+            res = await this.post('/api/get-active-stick-id/', { partyId });
+        } catch (error) {
+            if (isNotFound(error)) return { exists: false, stickId: null, step: 0 };
+            throw error;
+        }
+        const data = expectObject('get-active-stick-id', res.data, 'response');
+        if (data.exists === false) return { exists: false, stickId: null, step: 0 };
+        return {
+            exists: true,
+            stickId: expectString('get-active-stick-id', data.stickId, 'stickId'),
+            step: optionalNumber('get-active-stick-id', data.step, 'step'),
+        };
     }
 
     async fetchStandardSenderKey(stickId: string, groupId: string, oneTimeId: string) {
         const keysToFetch = [oneTimeId];
-        const response = await this.axios.post(
-            `${this.URL}/api/fetch-standard-sks/`,
-            { stickId, keysToFetch, groupId },
-            this.httpConfig
-        );
+        const response = await this.post('/api/fetch-standard-sks/', { stickId, keysToFetch, groupId });
+        const senderKeys = expectObject('fetch-standard-sks', expectObject('fetch-standard-sks', response.data, 'response').senderKeys, 'senderKeys');
 
-        if (response.data.senderKeys[keysToFetch[0]]) {
-            await this.StickProtocol.initStandardGroupSession(oneTimeId, stickId, response.data.senderKeys[keysToFetch[0]]);
+        if (senderKeys[oneTimeId] != null) {
+            const senderKey = expectString('fetch-standard-sks', senderKeys[oneTimeId], `senderKeys.${oneTimeId}`);
+            await this.StickProtocol.initStandardGroupSession(oneTimeId, stickId, senderKey);
         }
     }
 
@@ -271,54 +449,46 @@ export default class StickProtocolHandlers {
         }
 
         if (keysToFetch.length > 0) {
-            const response = await this.axios.post(
-                `${this.URL}/api/fetch-standard-sks/`,
-                { stickId, keysToFetch, groupId },
-                this.httpConfig
-            );
+            const response = await this.post('/api/fetch-standard-sks/', { stickId, keysToFetch, groupId });
+            const senderKeys = expectObject('fetch-standard-sks', expectObject('fetch-standard-sks', response.data, 'response').senderKeys, 'senderKeys');
 
             for (const keyToFetch of keysToFetch) {
-                if (response.data.senderKeys[keyToFetch]) {
-                    await this.StickProtocol.initStandardGroupSession(keyToFetch, stickId, response.data.senderKeys[keyToFetch]);
+                if (senderKeys[keyToFetch] != null) {
+                    const senderKey = expectString('fetch-standard-sks', senderKeys[keyToFetch], `senderKeys.${keyToFetch}`);
+                    await this.StickProtocol.initStandardGroupSession(keyToFetch, stickId, senderKey);
                 }
             }
         }
 
-        const res = await this.axios.post(
-            `${this.URL}/api/fetch-uploaded-sks/`,
-            { groupsIds: [groupId], connectionsIds: [], isSticky: false, stickId },
-            this.httpConfig
-        );
+        const res = await this.post('/api/fetch-uploaded-sks/', { groupsIds: [groupId], connectionsIds: [], isSticky: false, stickId });
+        const uploaded = expectObject('fetch-uploaded-sks', expectObject('fetch-uploaded-sks', res.data, 'response').members, 'members');
 
         for (const member of members) {
             if (member.id !== this.userId) {
-                if (!res.data.members[member.oneTimeId].exists) {
-                    keysToUpload[member.oneTimeId] = await this.StickProtocol.getSenderKey(
-                        this.userOneTimeId,
-                        member.oneTimeId,
-                        stickId,
-                        false
-                    );
+                const entry = uploaded[member.oneTimeId];
+                if (!isObject(entry) || !entry.exists) {
+                    // The native library answers null when it could not encrypt the key to the member.
+                    keysToUpload[member.oneTimeId] = expectString('getSenderKey', await this.StickProtocol.getSenderKey(this.userOneTimeId, member.oneTimeId, stickId, false), 'sender key');
                 }
             }
         }
 
         if (Object.values(keysToUpload).length > 0) {
-            await this.axios.post(`${this.URL}/api/upload-standard-sks/`, { stickId, keysToUpload }, this.httpConfig);
+            await this.post('/api/upload-standard-sks/', { stickId, keysToUpload });
         }
     }
 
     async refreshSignedPreKey() {
         const result = await this.StickProtocol.refreshSignedPreKey();
         if (result) {
-            await this.axios.post(`${this.URL}/api/update-active-spk/`, result, this.httpConfig);
+            await this.post('/api/update-active-spk/', result);
         }
     }
 
     async refreshIdentityKey() {
         const result = await this.StickProtocol.refreshIdentityKey();
         if (result) {
-            await this.axios.post(`${this.URL}/api/update-active-ik/`, result, this.httpConfig);
+            await this.post('/api/update-active-ik/', result);
         }
     }
 

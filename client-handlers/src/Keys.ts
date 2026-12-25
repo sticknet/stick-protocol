@@ -49,8 +49,8 @@ export type TDecryptionSenderKey = {
     identityKeyId: number;
     stickId: string;
     partyId: string | null;
-    ofstring: string | null;
-    forstring: string | null;
+    ofUser: string | null;
+    forUser: string | null;
     ofOneTimeId: string | null;
     forOneTimeId: string | null;
     dtTimestamp: string;

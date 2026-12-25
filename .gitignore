@@ -718,3 +718,5 @@ Thumbs.db
 /ios/StickProtocol/Pods/
 
 local-docs/
+client-handlers/dist/
+client-handlers/build-test/

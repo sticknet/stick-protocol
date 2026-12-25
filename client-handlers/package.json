@@ -1,21 +1,30 @@
 {
   "name": "stick-protocol-handlers",
-  "version": "1.2.3",
+  "version": "1.3.0",
   "description": "Client handlers for the Stick Protocol - an end-to-end encryption protocol tailored for social network platforms",
-  "main": "StickProtocolHandlers.js",
+  "main": "dist/StickProtocolHandlers.js",
+  "types": "dist/StickProtocolHandlers.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md"
+  ],
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.test.json && node --test build-test/test/handlers.test.js",
+    "prepublishOnly": "npm run build && npm test"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/STiiiCK/stick-protocol.git"
+    "url": "git+https://github.com/sticknet/stick-protocol.git",
+    "directory": "client-handlers"
   },
   "author": "Omar Basem",
   "license": "GPL-3.0",
   "bugs": {
-    "url": "https://github.com/STiiiCK/stick-protocol/issues"
+    "url": "https://github.com/sticknet/stick-protocol/issues"
   },
-  "homepage": "https://github.com/STiiiCK/stick-protocol#readme",
+  "homepage": "https://github.com/sticknet/stick-protocol#readme",
   "devDependencies": {
     "@types/node": "^20.14.11",
     "typescript": "^5.5.3"
