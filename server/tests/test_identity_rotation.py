@@ -2,10 +2,13 @@
 Identity-key rotation without a two-request window: an identity key upload may embed the signed prekey it signed,
 and both go active in one transaction. Standard-session sender keys may name the recipient's identity key.
 """
+from unittest.mock import patch
+
+from django.db.models import QuerySet
 from django.test import TestCase
 
-from stick_protocol.models import DecryptionSenderKey, IdentityKey, SignedPreKey
-from stick_protocol.stick_protocol import InvalidKeyCipher, KeyIdConflict, StickProtocol
+from stick_protocol.models import DecryptionSenderKey, IdentityKey, PreKey, SignedPreKey
+from stick_protocol.stick_protocol import InvalidKeyCipher, InvalidSenderKeyUpload, KeyIdConflict, StickProtocol
 from tests.groups.models import Group
 from tests.test_key_ciphers import PUBLIC, SIGNATURE, b64, make_account, salt, v1_cipher
 from tests.users.models import Device, User
@@ -165,31 +168,87 @@ class TestStandardSenderKeysNameTheIdentityKey(TestCase):
     def test_the_identity_key_may_be_named_by_its_public_part(self):
         # The sender's session record holds the recipient's identity public key, not its id.
         IdentityKey.objects.filter(user=self.bob, key_id=1).update(public=PUBLIC_3)
-        self.upload({'bob-otid': {'key': 'sealed', 'for_user': self.bob.id, 'identity_key_public': PUBLIC_3}})
+        self.upload({'bob-otid': {'key': 'sealed', 'identity_key_public': PUBLIC_3}})  # for_user is optional
         self.assertEqual(self.fetch('alice-otid')['identity_key_ids'], {'alice-otid': 1})
         DecryptionSenderKey.objects.all().delete()
         # Both given: they must name the same key.
-        with self.assertRaises(IdentityKey.DoesNotExist):
+        with self.assertRaises(InvalidSenderKeyUpload):
             self.upload({'bob-otid': {'key': 'sealed', 'for_user': self.bob.id, 'identity_key_id': 2, 'identity_key_public': PUBLIC_3}})
-        with self.assertRaises(IdentityKey.DoesNotExist):
-            self.upload({'bob-otid': {'key': 'sealed', 'for_user': self.bob.id, 'identity_key_public': b64(bytes([0x05]) + bytes([9]) * 32)}})
+        with self.assertRaises(InvalidSenderKeyUpload):
+            self.upload({'bob-otid': {'key': 'sealed', 'identity_key_public': b64(bytes([0x05]) + bytes([9]) * 32)}})
         self.assertFalse(DecryptionSenderKey.objects.exists())
 
     def test_an_identity_key_the_recipient_does_not_hold_is_refused_and_nothing_is_stored(self):
         for bad in ({'key': 'k', 'for_user': self.bob.id, 'identity_key_id': 9},
-                    {'key': 'k', 'for_user': 'no-such-user', 'identity_key_id': 1}):
-            with self.assertRaises(IdentityKey.DoesNotExist):
+                    {'key': 'k', 'for_user': 'no-such-user', 'identity_key_id': 1},
+                    {'key': 'k', 'identity_key_id': 'one'}):
+            with self.assertRaises(InvalidSenderKeyUpload, msg=repr(bad)):
                 self.upload({'carol-otid': 'plain', 'bob-otid': bad})
         self.assertFalse(DecryptionSenderKey.objects.filter(of_user=self.alice).exists())
 
+    def test_the_recipient_is_the_user_holding_the_one_time_id_and_for_user_must_agree(self):
+        # Alice's own identity key 1 exists; filing it under bob's one-time id would hand bob an id he cannot use.
+        with self.assertRaises(InvalidSenderKeyUpload):
+            self.upload({'bob-otid': {'key': 'k', 'for_user': self.alice.id, 'identity_key_id': 1}})
+        # A one-time id nobody holds (the recipient logged in again) is refused rather than stored dead.
+        with self.assertRaises(InvalidSenderKeyUpload):
+            self.upload({'stale-otid': {'key': 'k', 'identity_key_id': 1}})
+        self.assertFalse(DecryptionSenderKey.objects.exists())
+        # The string form keeps today's behaviour: stored as given, no link, no check.
+        self.upload({'stale-otid': 'plain'})
+        self.assertEqual(DecryptionSenderKey.objects.get(for_one_time_id='stale-otid').identity_key, None)
+
     def test_an_object_without_its_fields_is_an_error_not_a_bare_row(self):
-        with self.assertRaises(KeyError):
-            self.upload({'bob-otid': {'key': 'k'}})
-        with self.assertRaises(KeyError):
-            self.upload({'bob-otid': {'key': 'k', 'for_user': self.bob.id}})
+        for bad in ({'key': 'k'}, {'key': 'k', 'for_user': self.bob.id}, {'identity_key_id': 1}, {'key': '', 'identity_key_id': 1},
+                    {'key': 5, 'identity_key_id': 1}):
+            with self.assertRaises(InvalidSenderKeyUpload, msg=repr(bad)):
+                self.upload({'bob-otid': bad})
         self.assertFalse(DecryptionSenderKey.objects.filter(of_user=self.alice).exists())
 
     def test_a_non_member_is_not_authorized_to_fetch(self):
         carol = make_account('carol')
         self.assertEqual(self.protocol.get_standard_sender_keys({'stick_id': str(self.group.id), 'keys_to_fetch': ['x']}, carol, self.group),
                          {'authorized': False})
+
+
+class TestBundlesReadOneRotationState(TestCase):
+
+    def setUp(self):
+        self.protocol = StickProtocol(User, Device, Group, session_life_cycle=100)
+        self.user = make_account('alice')
+
+    def test_both_bundle_readers_lock_the_target_rows_around_the_identity_and_signed_prekey_reads(self):
+        locked = []
+        original = QuerySet.select_for_update
+
+        def recording(queryset, *args, **kwargs):
+            locked.append(queryset.model.__name__)
+            return original(queryset, *args, **kwargs)
+
+        with patch.object(QuerySet, 'select_for_update', recording):
+            bundle = self.protocol.get_pre_key_bundle({'user_id': self.user.id})
+            bundles = self.protocol.get_pre_key_bundles(make_account('bob'), [self.user.id, 'nobody'])
+        self.assertEqual(locked, ['User', 'User'], 'one lock query per call, on the target users')
+        self.assertEqual((bundle['identity_key_id'], bundle['signed_pre_key_id'], bundle['pre_key_id']), (1, 1, 1))
+        self.assertEqual(bundles['users_id'], [self.user.id], 'an unknown id is left out')
+        self.assertEqual(bundles['bundles'][self.user.id]['pre_key_id'], 2, 'the next unused PreKey, the first is marked used')
+        self.assertEqual(list(PreKey.objects.filter(user=self.user, used=True).values_list('key_id', flat=True)), [1, 2])
+
+    def test_the_bulk_fetch_keeps_the_requested_order_and_puts_the_caller_first(self):
+        bob, carol = make_account('bob'), make_account('carol')
+        result = self.protocol.get_pre_key_bundles(carol, [bob.id, self.user.id, carol.id])
+        self.assertEqual(result['users_id'], [carol.id, bob.id, self.user.id])
+        self.assertEqual(set(result['bundles']), {carol.id, bob.id, self.user.id})
+
+    def test_a_rotation_committed_before_the_locked_read_shows_both_new_keys(self):
+        self.protocol.update_active_ik(identity_key(2, signed_pre_key=signed_pre_key(2)), self.user)
+        bundle = self.protocol.get_pre_key_bundle({'user_id': self.user.id})
+        self.assertEqual((bundle['identity_key'], bundle['identity_key_id'], bundle['signed_pre_key_id']), (PUBLIC_2, 2, 2))
+
+    def test_a_user_without_keys_gives_no_bundle_and_consumes_no_prekey(self):
+        bare = User.objects.create(username='bare', finished_registration=True)
+        PreKey.objects.create(user=bare, key_id=1, public=PUBLIC, cipher=v1_cipher(1), salt=salt(1))
+        with self.assertRaises(IdentityKey.DoesNotExist):
+            self.protocol.get_pre_key_bundle({'user_id': bare.id})
+        self.assertEqual(self.protocol.get_pre_key_bundles(self.user, [bare.id])['users_id'], [])
+        self.assertFalse(PreKey.objects.filter(user=bare, used=True).exists())

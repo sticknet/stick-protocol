@@ -37,7 +37,9 @@ Added
 - `process_standard_sender_keys` accepts, per recipient one-time id, either the sender key string as before or
   `{'key', 'for_user', 'identity_key_id'}` naming the recipient's identity key the pairwise session was built
   against, or `identity_key_public` in place of the id (what a session record holds); the row links that
-  `IdentityKey` (the column existed for sticky keys). `get_standard_sender_keys`
+  `IdentityKey` (the column existed for sticky keys). The recipient is the user holding the entry's one-time id,
+  `for_user` is optional and must agree, and any object-form entry that cannot be stored as it says is
+  `InvalidSenderKeyUpload` with nothing of the batch written. `get_standard_sender_keys`
   returns `identity_key_ids` next to the unchanged `sender_keys`, None where the upload did not say. A recipient
   that rotated its identity key between the sender's bundle fetch and the fetch of this key can then open it with
   the right private key instead of its active one. No PreKey link on standard keys: the sticky key of the same
@@ -60,6 +62,10 @@ Changed
   password change committed by another device in between could pass with the old password and leave the account
   with the new password hash and ciphers under the old one, which no login could restore. The password change
   also saves only the password and its salt, not the rest of a possibly stale instance.
+- `get_pre_key_bundle` and `get_pre_key_bundles` read the active identity key, the active signed prekey and the
+  PreKey they hand out under the user's row lock, the lock rotations write under. Read separately, a rotation
+  committing between the two reads handed out the old identity key with a signed prekey signed by the new one;
+  the lock also means two concurrent fetches cannot receive the same PreKey.
 - Both re-encryption calls refuse a key id listed twice in a group (`wrong_format`) and treat a boolean, float
   or non-decimal id as unusable (`incomplete`); before, `int()` coerced `True` and `1.7` to id 1 and a repeated id
   silently kept the last cipher.
