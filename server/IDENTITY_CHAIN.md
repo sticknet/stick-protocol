@@ -75,6 +75,37 @@ they trust: accept silently, show the change and keep sending, or refuse to send
 does not act on it. The integrating server reads it from a setting, so moving from `warn` to `enforce` is a config
 change, not an app release.
 
+## On the clients
+
+The native libraries (Android and iOS 1.3.0, handlers 1.4.0) pin the first identity key they meet for a contact
+as its root and the key in use, with the key's id once a chain has named it. A chain presented later is:
+
+- `trusted` when it ends at the key in use (that key is already trusted, so its history is not re-checked: a
+  damaged signature in the server's copy cannot alarm about an unchanged contact), or when its links verify and
+  it passes through the key in use (a rotation), or when it verifies from the pinned root while bypassing the key
+  in use and ends at a key id above the one in use (another device of the account rotated from an earlier key).
+  The key in use then moves to the chain's end; the root does not.
+- `changed` when a verified chain reaches neither the key in use nor the root, or reaches the root but ends at a
+  key id not above the one in use: ids grow per account, so that chain points back to a retired key, which the
+  rotation was meant to leave behind.
+- `invalid` when a link does not verify and the chain's end is not the key in use.
+
+A key that arrived in a message and is not the key in use is recorded as pending and judged against the fetched
+chain; one the chain does not list is a change, one it lists (a retired key too: a sender key sealed before a
+rotation and fetched after it) is accepted. The handlers also require a bundle's chain to end at the bundle's own
+identity key before a session is built; a chain for some other key is treated as no chain. The user's acceptance
+of a change makes the chain's start the new root.
+
+The safety number is derived from the two root keys (SHA-512 over root ∥ user id, six 5-byte groups mod 100000
+each, the two halves in lexical order), so it survives rotations and changes only when a root is accepted anew.
+The device takes its own root from the chain the server serves for its account, accepted only when the links
+verify and the first key is one the device holds under that id, so the server cannot put a root of its choosing
+in front of the account's keys.
+
+What this does not cover: a retired key whose private part leaked can still open sender keys that were sealed to
+it, and a message sent under it is accepted as one sealed before the rotation; the chain stops a leaked retired
+key from being presented as the current one, not from being used where it was legitimately used before.
+
 ## Two devices
 
 Two devices of one account may rotate independently from the same key, each signing its new key with the one it

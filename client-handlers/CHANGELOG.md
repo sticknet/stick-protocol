@@ -3,9 +3,28 @@
 ## 1.4.0
 
 Client handlers for server library 1.4.0 and the native libraries' identity-key changes (companion review R13,
-R14; todo T5).
+R14; todo T5), and the identity key chain with trust on first use (audit A1, A7, I4; companion review R1).
 
 Added
+- Every bundle the handlers fetch is judged by the native library's `trustIdentity` before a session is built
+  from it, with the chain the server sends (`identityKeyChain`; a bundle without one, from a server before 1.4.0,
+  is judged by its identity key alone; one whose chain does not end at the bundle's identity key is `invalid`). A standard session's one-time address is pinned with the same chain. What
+  happens on `changed` (the chain does not reach the key the device trusts) or `invalid` (a malformed chain)
+  follows the identity mode: `off` accepts silently, `warn` (the default) calls `onIdentityChanged(userId,
+  status)` and continues, `enforce` calls it and refuses the operation with `IdentityChangedError`. The mode is
+  given at construction (`identityMode`) or set with `setIdentityMode` from the server's `identityMode` setting.
+- On every receive path (`canDecrypt`, `fetchStandardSenderKey` with an optional `userId`,
+  `checkStandardSessionKeys`) `resolvePendingIdentityChanges` fetches the chain (`fetch-ik-chain/`, with the
+  session id) of every contact whose message arrived under a key other than the one on record and lets the
+  library judge it; a change is reported through `onIdentityChanged`, never thrown, and a failed fetch never fails
+  the message. Before `checkStandardSessionKeys` seals this device's sender key to anyone, pending keys and the
+  one-time sessions the other side opened are judged against the user's record and chain; in mode `enforce` a
+  changed member refuses the operation before any upload. The `StickProtocol` type requires `trustedIdentity`.
+  `acceptIdentity(userId)` records the user's acceptance of a new identity; `safetyNumber(userId)` hands this account's own
+  chain to the library's `safetyNumber`, which returns the 60 digits once it has checked the chain against the
+  device's keys;
+  `fetchIdentityKeyChain(userId, stickId?)` is the raw fetch. The `StickProtocol` type requires `trustIdentity`,
+  `acceptIdentity` and `pendingIdentityChanges`.
 - Standard-session sender keys are uploaded with the recipient's identity public key the pairwise session was
   built against (`keysToUpload[oneTimeId] = { key, identityKeyPublic }`) when the native library exposes
   `getRemoteIdentityKey`; the server resolves it to the recipient's identity key id. The bare key is still sent

@@ -24,7 +24,7 @@ import net.sqlcipher.database.SQLiteOpenHelper;
  */
 public class SQLCipherOpenHelper extends SQLiteOpenHelper {
 
-    static final int    DATABASE_VERSION = 2;
+    static final int    DATABASE_VERSION = 3;
     static final String DATABASE_NAME    = "stick_protocol.db";
 
     private final DatabaseSecret databaseSecret;
@@ -52,6 +52,21 @@ public class SQLCipherOpenHelper extends SQLiteOpenHelper {
         if (oldVersion < 2) {
             migrateToVersion2(db);
         }
+        if (oldVersion < 3) {
+            migrateToVersion3(db);
+        }
+    }
+
+    /**
+     * Trust on first use (1.4.0): a contact's identity record keeps the root key the account was first met with
+     * beside the key last seen, and a key that arrived in a message but is not yet verified against the chain.
+     * Existing rows become their own root: the key on record is the one the device trusted so far.
+     */
+    private static void migrateToVersion3(SQLiteDatabase db) {
+        db.execSQL("ALTER TABLE " + IdentityDatabase.TABLE_NAME + " ADD COLUMN " + IdentityDatabase.ROOT_KEY + " TEXT;");
+        db.execSQL("ALTER TABLE " + IdentityDatabase.TABLE_NAME + " ADD COLUMN " + IdentityDatabase.PENDING_KEY + " TEXT;");
+        db.execSQL("ALTER TABLE " + IdentityDatabase.TABLE_NAME + " ADD COLUMN " + IdentityDatabase.KEY_ID + " INTEGER;");
+        db.execSQL("UPDATE " + IdentityDatabase.TABLE_NAME + " SET " + IdentityDatabase.ROOT_KEY + " = " + IdentityDatabase.IDENTITY_KEY + ";");
     }
 
     /**

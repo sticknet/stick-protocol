@@ -111,12 +111,33 @@ open class StorageManager: NSObject {
     }
 
     /// The identity key a contact last presented, as `saveIdentity` stored it, or nil when none was seen yet.
-    public func contactIdentity(forAddressName addressName: String) -> Data? {
-        var identityKey: Data? = nil
-        self.databaseConnection.read { (transaction) in
-            identityKey = transaction.object(forKey: addressName, inCollection: SPCollection.contactIdentity) as? Data
+    public func contactIdentityRecord(forAddressName addressName: String) -> ContactIdentity? {
+        var object: Any? = nil
+        self.databaseConnection.read { transaction in
+            object = transaction.object(forKey: addressName, inCollection: SPCollection.contactIdentity)
         }
-        return identityKey
+        return ContactIdentity(stored: object)
+    }
+
+    public func storeContactIdentity(_ record: ContactIdentity, forAddressName addressName: String) {
+        self.databaseConnection.readWrite { transaction in
+            transaction.setObject(record.stored as NSDictionary, forKey: addressName, inCollection: SPCollection.contactIdentity)
+        }
+    }
+
+    /// Every contact with a pending key, by address name.
+    public func pendingContactIdentities() -> [(name: String, record: ContactIdentity)] {
+        var out = [(String, ContactIdentity)]()
+        self.databaseConnection.read { transaction in
+            transaction.enumerateKeysAndObjects(inCollection: SPCollection.contactIdentity) { key, object, _ in
+                if let record = ContactIdentity(stored: object), record.pending != nil { out.append((key, record)) }
+            }
+        }
+        return out
+    }
+
+    public func contactIdentity(forAddressName addressName: String) -> Data? {
+        return contactIdentityRecord(forAddressName: addressName)?.lastSeen
     }
 }
 
@@ -324,18 +345,32 @@ extension StorageManager: SignalStore {
 
     /// Records the identity key a contact presented, keyed by address name, so the trust layer has the history to
     /// compare against. Trust itself is not decided here yet: see isTrustedIdentity.
+    /// Trust on first use. The first key a contact presents is pinned as the root and the key in use. A later
+    /// message under another key does not replace it: the key is recorded as pending, for the handlers to check
+    /// against the contact's identity key chain (`StickProtocol.trustIdentity`), which either accepts it as a
+    /// rotation or reports an identity change. Decryption is not refused here (see isTrustedIdentity).
     public func saveIdentity(_ address: SignalAddress, identityKey: Data?) -> Bool {
-        self.databaseConnection.readWrite { (transaction) in
-            if let identityKey = identityKey {
-                transaction.setObject(identityKey as NSData, forKey: address.name, inCollection: SPCollection.contactIdentity)
-            } else {
+        guard let identityKey = identityKey else {
+            self.databaseConnection.readWrite { transaction in
                 transaction.removeObject(forKey: address.name, inCollection: SPCollection.contactIdentity)
             }
+            return true
+        }
+        guard var record = contactIdentityRecord(forAddressName: address.name) else {
+            storeContactIdentity(ContactIdentity(root: identityKey, lastSeen: identityKey), forAddressName: address.name)
+            return false
+        }
+        if record.lastSeen == identityKey { return true }
+        if record.pending != identityKey {
+            record.pending = identityKey
+            storeContactIdentity(record, forAddressName: address.name)
         }
         return true
     }
 
-    // We always return true here because we want Signal to always encrypt and decrypt messages. We deal with trust elsewhere.
+    /// Always true: trust is decided by the handlers against the identity key chain, with the identity mode the
+    /// server serves (`warn` at release). Refusing here would make libsignal fail inside a decryption, before the
+    /// chain could be fetched; the key is recorded by saveIdentity instead and checked right after.
     public func isTrustedIdentity(_ address: SignalAddress, identityKey: Data) -> Bool {
         return true
     }

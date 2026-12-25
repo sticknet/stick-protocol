@@ -358,6 +358,174 @@ enum KeyBackup {
     }
 }
 
+// MARK: - Identity key chain and trust on first use
+
+/// The identity key chain (server/IDENTITY_CHAIN.md): each rotated identity key carries the previous key's
+/// signature over it, so a peer that pinned any key of the chain accepts later keys by checking the signatures.
+/// Pure: parsing, the signed message, verification against an injected XEdDSA verifier, the trust decision and
+/// the safety number. The verifier is injected because XEdDSA lives in the C library the test target does not link.
+enum IdentityChain {
+
+    typealias Verify = (_ signature: Data, _ data: Data, _ publicKey: Data) -> Bool
+
+    /// What a chain presented by the server means for a contact's pinned record.
+    enum Status: String {
+        /// First contact: the chain's start is pinned as the root and its end as the key in use.
+        case pinned
+        /// The chain ends at the key last seen, or extends it through valid links from the root: accepted.
+        case trusted
+        /// The chain does not reach the pinned root, or its links do not verify: an identity change.
+        case changed
+        /// The chain itself is malformed or inconsistent and nothing can be concluded from it.
+        case invalid
+    }
+
+    struct Entry: Equatable {
+        let id: UInt32
+        let publicKey: Data
+        let prevKeyId: UInt32?
+        let signature: Data?
+        let timestamp: String
+    }
+
+    /// The bytes the previous key signs over a rotated key: `stick-ik-rotation|<id>|<public base64>|<timestamp digits>`.
+    static func rotationMessage(keyId: UInt32, publicKey: Data, timestamp: String) -> Data {
+        return Data(("stick-ik-rotation|" + String(keyId) + "|" + publicKey.base64EncodedString() + "|" + timestamp).utf8)
+    }
+
+    /// Parses a chain as the handlers pass it on (`id`, `public`, `prevKeyId`, `signature`, `timestamp`; the
+    /// server's snake-case names are accepted too). Throws on a shape that is not a chain.
+    static func parse(_ chain: [[String: Any]]) throws -> [Entry] {
+        return try chain.map { entry in
+            guard let id = spUInt32(entry["id"]), let publicKey = spBase64(entry["public"]), publicKey.count == KeyLimits.publicKeyLength else {
+                throw SPError.malformedInput("identity key chain: entry without id or 33-byte public key")
+            }
+            let prevRaw = entry["prevKeyId"] ?? entry["prev_key_id"]
+            let prev: UInt32?
+            if prevRaw == nil || prevRaw is NSNull { prev = nil }
+            else if let value = spUInt32(prevRaw) { prev = value }
+            else { throw SPError.malformedInput("identity key chain: prevKeyId is not a key id") }
+            let signature: Data?
+            if entry["signature"] == nil || entry["signature"] is NSNull { signature = nil }
+            else if let value = spBase64(entry["signature"]), value.count == 64 { signature = value }
+            else { throw SPError.malformedInput("identity key chain: signature is not 64 bytes of base64") }
+            let timestamp: String
+            switch entry["timestamp"] {
+            case let value as String: timestamp = value
+            case let value as Int: timestamp = String(value)
+            case let value as Int64: timestamp = String(value)
+            case let value as NSNumber: timestamp = value.stringValue
+            default: timestamp = ""
+            }
+            return Entry(id: id, publicKey: publicKey, prevKeyId: prev, signature: signature, timestamp: timestamp)
+        }
+    }
+
+    /// Whether every entry after `from` names the entry before it as predecessor and carries that key's signature
+    /// over itself. The first entry of a chain has no predecessor in it (a root, or a key rotated before chaining).
+    static func linksVerify(_ chain: [Entry], from: Int, verify: Verify) -> Bool {
+        guard !chain.isEmpty, from >= 0, from < chain.count else { return false }
+        for i in (from + 1)..<max(from + 1, chain.count) {
+            let previous = chain[i - 1], current = chain[i]
+            guard let prevId = current.prevKeyId, prevId == previous.id, let signature = current.signature else { return false }
+            guard verify(signature, rotationMessage(keyId: current.id, publicKey: current.publicKey, timestamp: current.timestamp), previous.publicKey) else { return false }
+        }
+        return true
+    }
+
+    static func verify(_ chain: [Entry], verify: Verify) -> Bool {
+        return linksVerify(chain, from: 0, verify: verify)
+    }
+
+    /// The trust decision for a contact. `root`, `lastSeen` and `lastSeenId` are the pinned record (root and last
+    /// seen nil when the contact is new; the id nil when the key in use was met in a message and no chain has
+    /// named it yet), `pending` a key that arrived in a message and is not `lastSeen`; `chain` is what the server
+    /// presented, oldest first.
+    ///
+    /// - A chain ending at the key in use is trusted as it is: that key is already trusted, and its history is not
+    ///   needed (so a damaged signature in the server's copy cannot turn an unchanged contact into an alarm).
+    /// - Otherwise the links must verify. A chain through the key in use is a rotation. One from the pinned root
+    ///   that bypasses the key in use (another device of the account rotated from an earlier key) is accepted only
+    ///   when the new key's id is above the one in use: key ids grow per account, so a chain ending at a lower id
+    ///   points back to a retired key, which a rotation was meant to leave behind.
+    /// - A chain reaching neither is a change the user must judge.
+    /// - A pending key the chain does not list is a change too: something sent under a key the server does not
+    ///   attribute to the contact. One it lists, even a retired key, is a message sealed before a rotation.
+    static func evaluate(root: Data?, lastSeen: Data?, lastSeenId: UInt32? = nil, pending: Data? = nil, chain: [Entry], verify: Verify) -> Status {
+        guard !chain.isEmpty else { return .invalid }
+        guard let root = root, let lastSeen = lastSeen else { return self.verify(chain, verify: verify) ? .pinned : .invalid }
+        if let pending = pending {
+            guard self.verify(chain, verify: verify) else { return .invalid }
+            guard chain.contains(where: { $0.publicKey == pending }) else { return .changed }
+        }
+        let presented = chain[chain.count - 1]
+        if presented.publicKey == lastSeen { return .trusted }
+        guard self.verify(chain, verify: verify) else { return .invalid }
+        if chain.contains(where: { $0.publicKey == lastSeen }) { return .trusted }
+        guard chain.contains(where: { $0.publicKey == root }) else { return .changed }
+        if let lastSeenId = lastSeenId, presented.id <= lastSeenId { return .changed }
+        return .trusted
+    }
+
+    /// This account's root identity key from the chain the server serves for it, or nil when the chain does not
+    /// verify or does not start at a key this device holds under that id. The links tie every later key to the
+    /// first, and the first must be the device's own, so the server cannot put another root in front of the
+    /// account's keys to make the safety number lie.
+    static func ownRoot(_ ownChain: [Entry], heldPublicKeyOfFirst: Data?, verify: Verify) -> Data? {
+        guard let first = ownChain.first, self.verify(ownChain, verify: verify), let held = heldPublicKeyOfFirst, held == first.publicKey else { return nil }
+        return first.publicKey
+    }
+
+    /// One party's half of a safety number: 30 decimal digits from SHA-512 of the party's root identity key and
+    /// user id (the first 30 bytes, six 5-byte groups each reduced mod 100000). The root is stable across
+    /// rotations, so one comparison covers every later key.
+    static func fingerprint(rootPublicKey: Data, userId: String) -> String {
+        let hash = (rootPublicKey + Data(userId.utf8)).sha512()
+        var out = ""
+        for group in 0..<6 {
+            var chunk: UInt64 = 0
+            for i in 0..<5 { chunk = (chunk << 8) | UInt64(hash[hash.startIndex + group * 5 + i]) }
+            out += String(format: "%05d", chunk % 100000)
+        }
+        return out
+    }
+
+    /// The two halves joined in lexical order, so both parties compute the same 60 digits.
+    static func safetyNumber(myRoot: Data, myUserId: String, theirRoot: Data, theirUserId: String) -> String {
+        let mine = fingerprint(rootPublicKey: myRoot, userId: myUserId), theirs = fingerprint(rootPublicKey: theirRoot, userId: theirUserId)
+        return mine <= theirs ? mine + theirs : theirs + mine
+    }
+}
+
+/// What this device trusts about a contact: the root key it was first met with (or the user accepted), the key
+/// last seen in use, a key met in a message and not yet judged, and whether the user compared the safety number.
+public struct ContactIdentity {
+    public var root: Data
+    public var lastSeen: Data
+    /// The server's id of the key last seen, once a chain named it; nil when it was only met in a message.
+    public var lastSeenId: UInt32?
+    public var pending: Data?
+    public var verified: Bool
+
+    var stored: [String: Any] {
+        var out: [String: Any] = ["root": root, "lastSeen": lastSeen, "verified": verified]
+        if let pending = pending { out["pending"] = pending }
+        if let lastSeenId = lastSeenId { out["lastSeenId"] = NSNumber(value: lastSeenId) }
+        return out
+    }
+
+    init(root: Data, lastSeen: Data, lastSeenId: UInt32? = nil, pending: Data? = nil, verified: Bool = false) {
+        self.root = root; self.lastSeen = lastSeen; self.lastSeenId = lastSeenId; self.pending = pending; self.verified = verified
+    }
+
+    /// Reads a stored record; a bare key from before 1.4.0 is its own root.
+    init?(stored object: Any?) {
+        if let bare = object as? Data { self.init(root: bare, lastSeen: bare); return }
+        guard let dict = object as? [String: Any], let root = dict["root"] as? Data, let lastSeen = dict["lastSeen"] as? Data else { return nil }
+        self.init(root: root, lastSeen: lastSeen, lastSeenId: spUInt32(dict["lastSeenId"]), pending: dict["pending"] as? Data, verified: dict["verified"] as? Bool ?? false)
+    }
+}
+
 /// Sizes and limits of the keys the server stores for an account.
 enum KeyLimits {
     /// A Curve25519 private scalar.

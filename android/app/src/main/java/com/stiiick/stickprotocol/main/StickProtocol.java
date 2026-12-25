@@ -21,6 +21,12 @@ import com.stiiick.stickprotocol.cipherstream.DigestingOutputStream;
 import com.stiiick.stickprotocol.cipherstream.PaddingInputStream;
 import com.stiiick.stickprotocol.database.DatabaseFactory;
 import com.stiiick.stickprotocol.database.IdentityKeyDatabase;
+import com.stiiick.stickprotocol.database.RecipientDatabase;
+import java.util.Arrays;
+import org.whispersystems.libsignal.util.guava.Optional;
+import com.stiiick.stickprotocol.recipient.RecipientId;
+import com.stiiick.stickprotocol.recipient.Recipient;
+import com.stiiick.stickprotocol.database.IdentityDatabase;
 import com.stiiick.stickprotocol.database.IdentityKeyRecord;
 import com.stiiick.stickprotocol.keychain.Keychain;
 import com.stiiick.stickprotocol.recipient.LiveRecipientCache;
@@ -639,39 +645,47 @@ public class StickProtocol {
             Log.e(TAG, "decryptTextPairwise: identity key " + identityKeyId + " is not stored");
             return null;
         }
+        byte[] raw;
         try {
-            SignalProtocolStore store = new MyProtocolStore(context, identityKeyId);
-            SignalProtocolAddress signalProtocolAddress = new SignalProtocolAddress(senderId, 0);
-            SessionCipher sessionCipher = new SessionCipher(store, signalProtocolAddress);
-            byte[] bytes;
-            if (!store.containsSession(signalProtocolAddress) || isStickyKey) {
-                PreKeySignalMessage preKeySignalMessage = new PreKeySignalMessage(Base64.decode(cipher));
-                bytes = sessionCipher.decrypt(preKeySignalMessage);
-            } else {
-                SignalMessage signalMessage = new SignalMessage(Base64.decode(cipher));
-                bytes = sessionCipher.decrypt(signalMessage);
-            }
+            raw = Base64.decode(cipher);
+        } catch (IOException | IllegalArgumentException e) {
+            Log.e(TAG, "decryptTextPairwise: cipher is not base64");
+            return null;
+        }
+        // A 1.4.0 client may prefix the Signal message type (3 prekey message, 2 whisper message; a serialized
+        // Signal message itself starts with the version byte 0x33, so the two cannot be confused). Without the
+        // prefix the kind is inferred as before: no session yet, or a sticky key, means a prekey message.
+        Integer typed = raw.length > 0 && (raw[0] == CiphertextMessage.PREKEY_TYPE || raw[0] == CiphertextMessage.WHISPER_TYPE) ? (int) raw[0] : null;
+        byte[] body = typed == null ? raw : Arrays.copyOfRange(raw, 1, raw.length);
+        SignalProtocolStore store = new MyProtocolStore(context, identityKeyId);
+        SignalProtocolAddress signalProtocolAddress = new SignalProtocolAddress(senderId, 0);
+        SessionCipher sessionCipher = new SessionCipher(store, signalProtocolAddress);
+        boolean preKeyMessage = typed != null ? typed == CiphertextMessage.PREKEY_TYPE : (!store.containsSession(signalProtocolAddress) || isStickyKey);
+        try {
+            byte[] bytes = preKeyMessage ? sessionCipher.decrypt(new PreKeySignalMessage(body)) : sessionCipher.decrypt(new SignalMessage(body));
             return new String(bytes, StandardCharsets.UTF_8);
-        } catch (InvalidMessageException | DuplicateMessageException | LegacyMessageException
-                 | UntrustedIdentityException | InvalidVersionException | InvalidKeyIdException
-                 | InvalidKeyException | NoSessionException | IOException e) {
-            Log.e(TAG, "unexpected", e);
-            SignalProtocolStore store = new MyProtocolStore(context, identityKeyId);
-            SignalProtocolAddress signalProtocolAddress = new SignalProtocolAddress(senderId, 0);
-            SessionCipher sessionCipher = new SessionCipher(store, signalProtocolAddress);
-            byte[] bytes = null;
-            try {
-                PreKeySignalMessage preKeySignalMessage = new PreKeySignalMessage(Base64.decode(cipher));
-                bytes = sessionCipher.decrypt(preKeySignalMessage);
-            } catch (DuplicateMessageException | LegacyMessageException | InvalidMessageException
-                     | InvalidKeyIdException | InvalidKeyException | UntrustedIdentityException
-                     | InvalidVersionException | IOException ex) {
-                Log.e(TAG, "unexpected", ex);
-            }
-            if (bytes != null)
-                return new String(bytes, StandardCharsets.UTF_8);
-            else
+        } catch (UntrustedIdentityException e) {
+            // Never retried under another reading: an identity the store refused is a decision, not a parse error.
+            Log.e(TAG, "decryptTextPairwise: untrusted identity", e);
+            return null;
+        } catch (InvalidMessageException | DuplicateMessageException | LegacyMessageException | InvalidVersionException
+                 | InvalidKeyIdException | InvalidKeyException | NoSessionException e) {
+            if (typed != null || preKeyMessage) {
+                Log.e(TAG, "unexpected", e);
                 return null;
+            }
+            // An untyped message read as a whisper message that was a prekey message after all (the session was
+            // replaced): the one legitimate second reading.
+            try {
+                return new String(sessionCipher.decrypt(new PreKeySignalMessage(body)), StandardCharsets.UTF_8);
+            } catch (UntrustedIdentityException ex) {
+                Log.e(TAG, "decryptTextPairwise: untrusted identity", ex);
+                return null;
+            } catch (DuplicateMessageException | LegacyMessageException | InvalidMessageException | InvalidKeyIdException
+                     | InvalidKeyException | InvalidVersionException ex) {
+                Log.e(TAG, "unexpected", ex);
+                return null;
+            }
         }
     }
 
@@ -1064,6 +1078,10 @@ public class StickProtocol {
             Log.e(TAG, "refreshIdentityKey: no stored password");
             return null;
         }
+        // The key being replaced signs the new one (server/IDENTITY_CHAIN.md), so peers who pinned it accept the
+        // rotation without a second verification.
+        int previousId = Preferences.getActiveIdentityKeyId(context);
+        IdentityKeyPair previous = IdentityKeyUtil.getIdentityKeyPair(context, previousId);
         IdentityKeyRecord identityRecord = IdentityKeyUtil.generateInactiveIdentityKey(context);
         ECKeyPair identityPair = identityRecord.getKeyPair();
         IdentityKeyPair identityKey = new IdentityKeyPair(new IdentityKey(identityPair.getPublicKey()), identityPair.getPrivateKey());
@@ -1073,6 +1091,11 @@ public class StickProtocol {
         JSONObject identityKeyJson = new JSONObject();
         identityKeyJson.put("id", identityRecord.getId());
         identityKeyJson.put("public", Base64.encodeBytes(identityKey.getPublicKey().serialize()));
+        if (previous != null) {
+            identityKeyJson.put("prevKeyId", previousId);
+            identityKeyJson.put("signature", Base64.encodeBytes(IdentityChain.sign(previous.getPrivateKey(), identityRecord.getId(),
+                    identityKey.getPublicKey().serialize(), Long.toString(identityRecord.getTimestamp()))));
+        }
         HashMap<String, String> identityCipherMap = sealPrivateKey(identityKey.getPrivateKey().serialize(), "ik", identityRecord.getId(), password, userId);
         identityKeyJson.put("cipher", identityCipherMap.get("cipher"));
         identityKeyJson.put("salt", identityCipherMap.get("salt"));
@@ -1352,6 +1375,129 @@ public class StickProtocol {
 
     /****************************** END OF USER KEYS METHODS ******************************/
 
+
+    /****************************** START OF IDENTITY TRUST METHODS ******************************/
+
+    private IdentityDatabase.IdentityRecord identityRecordOf(String userId) {
+        if (userId == null || !UuidUtil.isUuid(userId)) return null;
+        Optional<IdentityDatabase.IdentityRecord> record = DatabaseFactory.getIdentityDatabase(context).getIdentity(Recipient.external(context, userId).getId());
+        return record.isPresent() ? record.get() : null;
+    }
+
+    /**
+     * Judges the identity key chain the server presents for `userId` (a bundle's `identityKeyChain`, or the answer
+     * of `fetch-ik-chain`) against what this device trusts, and records the outcome: `pinned` (first contact: the
+     * chain's start becomes the root, its end the key in use), `trusted` (the chain ends at the key in use, or
+     * extends it through valid links from the root; the key in use moves to the chain's end), `changed` (the
+     * chain does not reach the root: an identity change the user must judge, see `acceptIdentity`) or `invalid`
+     * (the chain is malformed). The identity mode the server serves decides what the integrator does with
+     * `changed` and `invalid`.
+     */
+    public String trustIdentity(String userId, JSONArray chain) {
+        try {
+            List<IdentityChain.Entry> entries = IdentityChain.parse(chain);
+            IdentityDatabase database = DatabaseFactory.getIdentityDatabase(context);
+            RecipientId recipientId = Recipient.external(context, userId).getId();
+            IdentityDatabase.IdentityRecord record = identityRecordOf(userId);
+            byte[] root = record == null ? null : record.getRootKey().serialize();
+            byte[] lastSeen = record == null ? null : record.getIdentityKey().serialize();
+            byte[] pending = record == null || record.getPendingKey() == null ? null : record.getPendingKey().serialize();
+            IdentityChain.Status status = IdentityChain.evaluate(root, lastSeen, record == null ? null : record.getKeyId(), pending, entries);
+            IdentityChain.Entry last = entries.isEmpty() ? null : entries.get(entries.size() - 1);
+            if (status == IdentityChain.Status.PINNED) {
+                database.pinIdentity(recipientId, new IdentityKey(entries.get(0).publicKey, 0), new IdentityKey(last.publicKey, 0), last.id, IdentityDatabase.VerifiedStatus.DEFAULT);
+            } else if (status == IdentityChain.Status.TRUSTED) {
+                if (!Arrays.equals(last.publicKey, lastSeen) || record.getPendingKey() != null || record.getKeyId() == null) {
+                    database.updateLastSeen(recipientId, new IdentityKey(last.publicKey, 0), last.id);
+                }
+            }
+            return status.wire();
+        } catch (Exception e) {
+            Log.e(TAG, "trustIdentity: chain refused", e);
+            return IdentityChain.Status.INVALID.wire();
+        }
+    }
+
+    /**
+     * The user accepted that `userId` has a new identity (a reinstall, or a change they verified out of band):
+     * the chain's start becomes the new root and its end the key in use. False when the chain is malformed.
+     */
+    public boolean acceptIdentity(String userId, JSONArray chain) {
+        try {
+            List<IdentityChain.Entry> entries = IdentityChain.parse(chain);
+            if (!IdentityChain.verify(entries)) return false;
+            IdentityKey root = new IdentityKey(entries.get(0).publicKey, 0);
+            IdentityChain.Entry last = entries.get(entries.size() - 1);
+            DatabaseFactory.getIdentityDatabase(context).pinIdentity(Recipient.external(context, userId).getId(), root, new IdentityKey(last.publicKey, 0), last.id, IdentityDatabase.VerifiedStatus.DEFAULT);
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "acceptIdentity: chain refused", e);
+            return false;
+        }
+    }
+
+    /**
+     * Contacts whose messages arrived under an identity key other than the one in use, not yet judged against the
+     * chain: `[{userId, key}]`, with the key base64. The handlers fetch each contact's chain and call
+     * `trustIdentity`, which clears the entry.
+     */
+    public JSONArray pendingIdentityChanges() throws JSONException {
+        JSONArray out = new JSONArray();
+        for (IdentityDatabase.IdentityRecord record : DatabaseFactory.getIdentityDatabase(context).getPendingIdentities()) {
+            java.util.UUID uuid = DatabaseFactory.getRecipientDatabase(context).getUuid(record.getRecipientId());
+            if (uuid == null) continue;
+            JSONObject entry = new JSONObject();
+            entry.put("userId", uuid.toString());
+            entry.put("key", Base64.encodeBytes(record.getPendingKey().serialize()));
+            out.put(entry);
+        }
+        return out;
+    }
+
+    /** What this device trusts about `userId`: `{root, lastSeen, pending?, verified}` with keys base64, or null. */
+    public JSONObject trustedIdentity(String userId) throws JSONException {
+        IdentityDatabase.IdentityRecord record = identityRecordOf(userId);
+        if (record == null) return null;
+        JSONObject out = new JSONObject();
+        out.put("root", Base64.encodeBytes(record.getRootKey().serialize()));
+        out.put("lastSeen", Base64.encodeBytes(record.getIdentityKey().serialize()));
+        if (record.getPendingKey() != null) out.put("pending", Base64.encodeBytes(record.getPendingKey().serialize()));
+        out.put("verified", record.getVerifiedStatus() == IdentityDatabase.VerifiedStatus.VERIFIED);
+        return out;
+    }
+
+    /** Records that the user compared the safety number with `userId` (or withdrew that). */
+    public void setIdentityVerified(String userId, boolean verified) {
+        if (identityRecordOf(userId) == null) return;
+        DatabaseFactory.getIdentityDatabase(context).setVerified(Recipient.external(context, userId).getId(),
+                verified ? IdentityDatabase.VerifiedStatus.VERIFIED : IdentityDatabase.VerifiedStatus.DEFAULT);
+    }
+
+    /**
+     * The safety number between this account and `userId`: this account's root identity key and the contact's
+     * pinned root, each reduced to 30 digits and joined in lexical order (`IdentityChain.safetyNumber`). The own
+     * root is the start of `ownChain`, the chain the server serves for this account, accepted only when the chain
+     * verifies and starts at a key this device holds under that id (`IdentityChain.ownRoot`), so the server cannot
+     * put another root in front of the account's keys. Null when the contact is not pinned or the own chain is
+     * not this device's.
+     */
+    public String safetyNumber(JSONArray ownChain, String userId) {
+        try {
+            IdentityDatabase.IdentityRecord record = identityRecordOf(userId);
+            if (record == null) return null;
+            List<IdentityChain.Entry> own = IdentityChain.parse(ownChain);
+            IdentityKeyPair held = own.isEmpty() ? null : IdentityKeyUtil.getIdentityKeyPair(context, own.get(0).id);
+            byte[] myRoot = IdentityChain.ownRoot(own, held == null ? null : held.getPublicKey().serialize());
+            if (myRoot == null) return null;
+            String myUserId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
+            return IdentityChain.safetyNumber(myRoot, myUserId, record.getRootKey().serialize(), userId);
+        } catch (Exception e) {
+            Log.e(TAG, "safetyNumber: own chain refused", e);
+            return null;
+        }
+    }
+
+    /****************************** END OF IDENTITY TRUST METHODS ******************************/
 
     /****************************** START OF KEY BACKUP (FORMAT V2) METHODS ******************************/
 

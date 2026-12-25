@@ -40,10 +40,11 @@ public class DatabaseMigrationTest {
 
     private static final String DB_NAME = "stick_protocol_migration_test.db";
 
-    // The version-1 schema. Six tables are unchanged since version 1, so their current CREATE statements are the
-    // version-1 ones; the two that changed are spelled out as they were.
+    // The version-1 schema. Five tables are unchanged since version 1, so their current CREATE statements are the
+    // version-1 ones; the three that changed are spelled out as they were.
     private static final String[] V1_SCHEMA = {
-            IdentityDatabase.CREATE_TABLE,
+            "CREATE TABLE identities (_id INTEGER PRIMARY KEY, address INTEGER UNIQUE, key TEXT, first_use INTEGER DEFAULT 0, " +
+                    "timestamp INTEGER DEFAULT 0, verified INTEGER DEFAULT 0, nonblocking_approval INTEGER DEFAULT 0);",
             OneTimePreKeyDatabase.CREATE_TABLE,
             SignedPreKeyDatabase.CREATE_TABLE,
             IdentityKeyDatabase.CREATE_TABLE,
@@ -113,12 +114,19 @@ public class DatabaseMigrationTest {
         SQLCipherOpenHelper helper = new SQLCipherOpenHelper(context, secret, DB_NAME);
         SQLiteDatabase db = helper.fetchWritableDatabase();
 
-        assertEquals(2, db.getVersion());
+        assertEquals(3, db.getVersion());
         assertEquals(1, count(db, "identity_prekeys"));
         assertEquals(1, count(db, "one_time_prekeys"));
         assertEquals(1, count(db, "signed_prekeys"));
         assertEquals(1, count(db, "sessions"));
         assertEquals(1, count(db, "identities"));
+        // Version 3: the key already on record becomes the contact's root, with nothing pending.
+        try (Cursor cursor = db.rawQuery("SELECT key, root_key, pending_key FROM identities", null)) {
+            assertTrue(cursor.moveToFirst());
+            assertEquals("ik", cursor.getString(0));
+            assertEquals("ik", cursor.getString(1));
+            assertTrue(cursor.isNull(2));
+        }
         assertEquals(1, count(db, "recipient"));
         assertEquals(1, count(db, "sticky_keys"));
         assertEquals(1, count(db, SenderKeyDatabase.LEGACY_TABLE_NAME));
@@ -139,9 +147,9 @@ public class DatabaseMigrationTest {
         assertNull(senderKeys.getSenderKey(new SenderKeyName("other", new SignalProtocolAddress("alice", 1))));
         helper.close();
 
-        // Reopening is a no-op at version 2.
+        // Reopening is a no-op at version 3.
         SQLCipherOpenHelper again = new SQLCipherOpenHelper(context, secret, DB_NAME);
-        assertEquals(2, again.fetchReadableDatabase().getVersion());
+        assertEquals(3, again.fetchReadableDatabase().getVersion());
         again.close();
     }
 

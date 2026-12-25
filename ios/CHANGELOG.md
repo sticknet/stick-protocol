@@ -5,6 +5,39 @@
 Client-side part of the fixes that followed the external security audit (revision 1.2)
 of the Stick protocol.
 
+Identity key chain and trust on first use (audit A1, A7, I4; companion review R1; server/IDENTITY_CHAIN.md).
+
+Added
+- `refreshIdentityKey` signs the new identity key with the one it replaces and returns `prevKeyId` and
+  `signature` with it (`IdentityChain.sign`, XEdDSA over `stick-ik-rotation|<id>|<public base64>|<timestamp>`),
+  so peers that pinned the old key accept the rotation by checking the chain the server serves. XEdDSA
+  signing and verification are exposed on `SignalContext` (`sign(_:withPrivateKey:)`,
+  `verifySignature(_:of:withPublicKey:)`) over the C library.
+- `trustIdentity(userId, chain)` judges a contact's identity key chain (a bundle's `identityKeyChain`, or the
+  answer of `fetch-ik-chain`) against what the device trusts and records the outcome: `pinned` on first contact,
+  `trusted` when the chain ends at the key in use, or extends it through valid links, or verifies from the pinned
+  root to a key id above the one in use (another device rotated from an earlier key), `changed` when it reaches
+  neither or points back to a retired key, `invalid` when it is malformed. `acceptIdentity(userId, chain)` makes the
+  chain's start the contact's new root after the user accepted a change. `pendingIdentityChanges()` lists the
+  contacts whose messages arrived under a key other than the one on record, for the handlers to judge against the
+  fetched chain. `trustedIdentity(userId)`, `setIdentityVerified(userId, verified)` and
+  `safetyNumber(ownChain, userId)` (60 digits from the two root keys and user ids, the same on both sides and
+  unchanged by rotations; the own root is taken from the account's served chain only when it verifies and starts
+  at a key the device holds) back a safety-number screen.
+- The contact identity record (`ContactIdentity`, stored in the `SPContactIdentity` collection) keeps the root key
+  the contact was first met with, a pending key and whether the user verified the safety number beside the key
+  last seen; a bare key stored by an earlier release reads as its own root.
+
+Changed
+- `StorageManager.saveIdentity` no longer overwrites a contact's key when a message arrives under another one:
+  the key is recorded as pending and the record keeps its root and the key in use. Decryption is not refused
+  (`isTrustedIdentity` still answers true): the identity mode the server serves decides what the app does with a
+  change, and refusing inside libsignal would fail before the chain could be fetched.
+- Pairwise ciphertexts may carry a leading type byte (3 prekey message, 2 whisper message; a Signal message starts
+  with 0x33, so there is no ambiguity). `decryptTextPairwise` reads it and passes the kind to the cipher; an untyped
+  message is read as before. This release reads the type byte and does not yet write it, so a device on the previous
+  release can still decrypt what this one sends.
+
 Identity keys by id instead of a process-wide swap (companion review R13, R14; todo T5).
 
 Changed
