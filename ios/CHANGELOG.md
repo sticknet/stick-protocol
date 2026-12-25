@@ -1,9 +1,12 @@
 # Changelog (iOS library)
 
-## Unreleased (1.3.0)
+## 1.3.0
 
-Client-side part of the fixes that followed the external security audit (revision 1.2)
-of the Stick protocol.
+Released 25 December 2026 (tag `1.3.0` for Android, `ios-1.3.0` for iOS, with client handlers 1.4.0; server library
+1.4.0 live). Client-side part of the fixes that followed the external security audit (revision 1.2) of the Stick
+protocol, in one release: key backup format v2, identity keys by id, the identity key chain with trust on first
+use, and the storage and session fixes below. Every wire and storage format this release introduces carries a
+marker, and every reader keeps the previous format, so a device on 1.2.x keeps working against the same server.
 
 Identity key chain and trust on first use (audit A1, A7, I4; companion review R1; server/IDENTITY_CHAIN.md).
 
