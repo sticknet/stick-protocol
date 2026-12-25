@@ -48,6 +48,142 @@ public class SP {
         return userId + "-password"
     }
 
+    // MARK: - Key backup format v2 (server/KEY_BACKUP.md)
+
+    /// Key encryption keys, one per password, salt and Argon2id parameter set met in this process (a password
+    /// change derives the new password's key for a fresh salt, and a write under the old password must not find
+    /// it), derived once and kept in memory only: Argon2id at 64 MiB is paid once per unlock, not once per key. Cleared on
+    /// `resetDatabase()`.
+    private static var kekCache = [String: Data]()
+    private static let kekLock = NSLock()
+
+    /// The salt, parameter set and derived kek a set of rows is sealed under.
+    private struct BackupTarget {
+        let salt: Data
+        let parameterSet: UInt8
+        let kek: Data
+    }
+
+    private func kek(password: String, salt: Data, parameterSet: UInt8) throws -> Data {
+        let key = KeyBackup.cacheKey(password: password, salt: salt, parameterSet: parameterSet)
+        Self.kekLock.lock()
+        let cached = Self.kekCache[key]
+        Self.kekLock.unlock()
+        if let cached = cached { return cached }
+        let derived = try KeyBackup.deriveKek(password: password, salt: salt, parameterSet: parameterSet)
+        Self.kekLock.lock()
+        Self.kekCache[key] = derived
+        Self.kekLock.unlock()
+        return derived
+    }
+
+    /// Records a target as the account's backup, so later single-key writes (prekey refills, rotations) use it.
+    private func remember(_ target: BackupTarget) {
+        defaults.set(target.salt.base64EncodedString(), forKey: SPDefaultsKey.backupSalt)
+        defaults.set(Int(target.parameterSet), forKey: SPDefaultsKey.backupParameterSet)
+    }
+
+    private var rememberedParameterSet: UInt8? {
+        let set = defaults.integer(forKey: SPDefaultsKey.backupParameterSet)
+        return set > 0 && set <= Int(UInt8.max) && KeyBackup.isKnownParameterSet(UInt8(set)) ? UInt8(set) : nil
+    }
+
+    /// A fresh salt, as a password change or a registration needs; the parameter set is the account's, or measured.
+    private func freshBackupTarget(password: String) throws -> BackupTarget {
+        let set = rememberedParameterSet ?? KeyBackup.chooseParameterSet()
+        let salt = try PasswordCrypto.randomBytes(KeyBackup.saltLength)
+        return BackupTarget(salt: salt, parameterSet: set, kek: try kek(password: password, salt: salt, parameterSet: set))
+    }
+
+    /// The account's current backup salt and set when known (from its v2 rows or a previous write), else a fresh one.
+    private func accountBackupTarget(password: String) throws -> BackupTarget {
+        guard let saltBase64 = defaults.string(forKey: SPDefaultsKey.backupSalt), let salt = Data(base64Encoded: saltBase64),
+              salt.count == KeyBackup.saltLength, let set = rememberedParameterSet else {
+            return try freshBackupTarget(password: password)
+        }
+        return BackupTarget(salt: salt, parameterSet: set, kek: try kek(password: password, salt: salt, parameterSet: set))
+    }
+
+    private func sealedEntry(_ target: BackupTarget, _ privateKey: Data, _ keyType: String, _ keyId: UInt32, userId: String) throws -> (cipher: String, salt: String) {
+        let sealed = try KeyBackup.seal(kek: target.kek, parameterSet: target.parameterSet, plaintext: privateKey,
+                                        aad: KeyBackup.keyAad(userId: userId, keyType: keyType, keyId: keyId))
+        return (sealed.base64EncodedString(), target.salt.base64EncodedString())
+    }
+
+    /// Seals a private key in backup format v2 under the account's backup salt and set (a fresh one for an account
+    /// that has none yet), bound to its slot. Returns the stored `cipher` and `salt`.
+    private func sealPrivateKey(_ privateKey: Data, keyType: String, keyId: UInt32, password: String, userId: String) throws -> (cipher: String, salt: String) {
+        let target = try accountBackupTarget(password: password)
+        remember(target)
+        return try sealedEntry(target, privateKey, keyType, keyId, userId: userId)
+    }
+
+    /// Opens a stored private key in whichever format its row is in: v1 through the per-key Argon2id derivation,
+    /// v2 through the account kek for the row's salt and set, with the slot as associated data.
+    private func openPrivateKey(cipher: String, salt: String, password: String, userId: String, keyType: String, keyId: UInt32) throws -> Data {
+        switch KeyBackup.format(of: cipher) {
+        case .v1:
+            return try PasswordCrypto.decrypt(cipherBase64: cipher, saltBase64: salt, password: password)
+        case .v2(let parameterSet):
+            guard let saltData = Data(base64Encoded: salt), saltData.count == KeyBackup.saltLength,
+                  let cipherData = Data(base64Encoded: cipher) else {
+                throw SPError.malformedInput("\(keyType) \(keyId): salt or cipher is not base64")
+            }
+            let kek = try kek(password: password, salt: saltData, parameterSet: parameterSet)
+            return try KeyBackup.open(kek: kek, cipher: cipherData, aad: KeyBackup.keyAad(userId: userId, keyType: keyType, keyId: keyId))
+        case .unknown:
+            throw SPError.malformedInput("\(keyType) \(keyId): cipher is in no known backup format")
+        }
+    }
+
+    private var myUserId: String {
+        return defaults.string(forKey: SPDefaultsKey.userId) ?? ""
+    }
+
+    /// Whether the last login returned a key in backup format v1, so `upgradeKeyCiphers` should run.
+    public func needsBackupUpgrade() -> Bool {
+        return defaults.bool(forKey: SPDefaultsKey.backupUpgradeNeeded)
+    }
+
+    /// Derives and caches the account's key encryption key from the stored password, so the first key operation of
+    /// the session does not pay for it. False when the account has no v2 backup yet or no stored password.
+    @discardableResult
+    public func unlock() -> Bool {
+        guard let password = storedPassword(), let saltBase64 = defaults.string(forKey: SPDefaultsKey.backupSalt),
+              let salt = Data(base64Encoded: saltBase64), let set = rememberedParameterSet else { return false }
+        return (try? kek(password: password, salt: salt, parameterSet: set)) != nil
+    }
+
+    /// Encrypts other data of the integrator (a Vault secret, a note) in backup format v2 under the account kek,
+    /// bound to the account and a `purpose` the integrator chooses per kind of data. Readable with `decryptData`,
+    /// which also reads data written with `pbEncrypt` (format v1).
+    public func encryptData(_ plaintext: Data, purpose: String) throws -> (cipher: String, salt: String) {
+        guard let password = storedPassword() else { throw SPError.storage("no stored password") }
+        let target = try accountBackupTarget(password: password)
+        remember(target)
+        let sealed = try KeyBackup.seal(kek: target.kek, parameterSet: target.parameterSet, plaintext: plaintext,
+                                        aad: KeyBackup.dataAad(userId: myUserId, purpose: purpose))
+        return (sealed.base64EncodedString(), target.salt.base64EncodedString())
+    }
+
+    /// Decrypts data written by `encryptData` (v2) or `pbEncrypt` (v1), deciding by the cipher.
+    public func decryptData(cipher: String, salt: String, purpose: String) throws -> Data {
+        guard let password = storedPassword() else { throw SPError.storage("no stored password") }
+        if let raw = Data(base64Encoded: cipher), raw.count >= 2 + KeyBackup.nonceLength + KeyBackup.tagLength,
+           raw[raw.startIndex] == KeyBackup.version2, KeyBackup.isKnownParameterSet(raw[raw.startIndex + 1]),
+           let saltData = Data(base64Encoded: salt), saltData.count == KeyBackup.saltLength {
+            // Looks like v2. A v1 cipher starts with these two bytes once in 32768 times and then fails the tag,
+            // so a failed open falls through to the v1 path; a v2 cipher that fails the tag fails there too.
+            do {
+                let kek = try kek(password: password, salt: saltData, parameterSet: raw[raw.startIndex + 1])
+                return try KeyBackup.open(kek: kek, cipher: raw, aad: KeyBackup.dataAad(userId: myUserId, purpose: purpose))
+            } catch SPError.cryptoFailure(let why) where raw.count % 16 == 0 {
+                spLog("decryptData: not v2 (\(why)), trying v1")
+            }
+        }
+        return try PasswordCrypto.decrypt(cipherBase64: cipher, saltBase64: salt, password: password)
+    }
+
     /// Stores the password. An existing item is updated in place, value and accessibility class together, so there
     /// is never a moment without a stored password; an item is added only when none exists. Returns false when the
     /// Keychain refused the write, which the initialisation methods report as their own failure.
@@ -112,6 +248,8 @@ public class SP {
             let passwordHash = try PasswordCrypto.passwordHash(password: password, salt: passwordSalt)
 
             defaults.set(userId, forKey: SPDefaultsKey.userId)
+            let backup = try freshBackupTarget(password: password)
+            remember(backup)
             let manager = try encryptionManager()
             guard let keyHelper = manager.keyHelper() else { throw SPError.storage("no key helper") }
 
@@ -137,7 +275,7 @@ public class SP {
             var preKeysArray = [[String: Any]]()
             for (index, preKey) in preKeys.enumerated() {
                 guard let keyPair = preKey.keyPair else { throw SPError.cryptoFailure("prekey without key pair") }
-                let encrypted = try PasswordCrypto.encrypt(keyPair.privateKey, password: password)
+                let encrypted = try sealedEntry(backup, keyPair.privateKey, "pk", preKey.preKeyId, userId: userId)
                 preKeysArray.append(["id": preKey.preKeyId,
                                      "public": keyPair.publicKey.base64EncodedString(),
                                      "cipher": encrypted.cipher,
@@ -145,7 +283,7 @@ public class SP {
                 progressEvent?(["progress": index + 1, "total": preKeys.count])
             }
 
-            let signedEncrypted = try PasswordCrypto.encrypt(signedPreKeyPair.privateKey, password: password)
+            let signedEncrypted = try sealedEntry(backup, signedPreKeyPair.privateKey, "spk", signedPreKey.preKeyId, userId: userId)
             let signedMap: [String: Any] = ["id": signedPreKey.preKeyId,
                                             "public": signedPreKeyPair.publicKey.base64EncodedString(),
                                             "signature": signedPreKey.signature.base64EncodedString(),
@@ -153,7 +291,7 @@ public class SP {
                                             "salt": signedEncrypted.salt,
                                             "timestamp": signedPreKey.unixTimestamp]
 
-            let identityEncrypted = try PasswordCrypto.encrypt(identityKey.privateKey, password: password)
+            let identityEncrypted = try sealedEntry(backup, identityKey.privateKey, "ik", UInt32(clamping: defaults.integer(forKey: SPDefaultsKey.activeIdentityKeyId)), userId: userId)
             let identityMap: [String: Any] = ["id": defaults.integer(forKey: SPDefaultsKey.activeIdentityKeyId),
                                               "public": identityKey.publicKey.base64EncodedString(),
                                               "cipher": identityEncrypted.cipher,
@@ -188,8 +326,9 @@ public class SP {
      * @param progressEvent - an optional callback function to provide progress
      *                        feedback to the user while the keys are being decrypted and the sessions
      *                        re-established.
-     * @return whether every key in the bundle was decrypted and stored. False means the bundle was not in the
-     *         expected shape or a key did not decrypt with this password; the app should treat the login as failed.
+     * @return whether every key in the bundle was decrypted and stored. False means the login failed: a refused
+     *         bundle (wrong password, malformed, altered) leaves the device exactly as it was; a storage failure
+     *         after the checks resets the device, so it never holds a partial account.
      *         A sticky session that cannot be re-established is logged and skipped, not reported here: it is
      *         re-fetched when it is next needed.
      */
@@ -217,9 +356,9 @@ public class SP {
         let signedPreKeys: [RestoredKey]
         let preKeys: [RestoredKey]
         do {
-            identityKeys = try identityKeyEntries.map { try RestoredKey(entry: $0, password: password, kind: "identity key") }
-            signedPreKeys = try signedPreKeyEntries.map { try RestoredKey(entry: $0, password: password, kind: "signed prekey") }
-            preKeys = try preKeyEntries.map { try RestoredKey(entry: $0, password: password, kind: "prekey") }
+            identityKeys = try identityKeyEntries.map { try RestoredKey(entry: $0, keyType: "ik", password: password, userId: userId, open: openPrivateKey) }
+            signedPreKeys = try signedPreKeyEntries.map { try RestoredKey(entry: $0, keyType: "spk", password: password, userId: userId, open: openPrivateKey) }
+            preKeys = try preKeyEntries.map { try RestoredKey(entry: $0, keyType: "pk", password: password, userId: userId, open: openPrivateKey) }
             // The account has exactly one active identity key and one active signed prekey; without them a later
             // lookup would generate an identity the server has never seen.
             guard identityKeys.filter({ $0.active }).count == 1 else { throw SPError.malformedInput("bundle has \(identityKeys.filter { $0.active }.count) active identity keys") }
@@ -233,9 +372,9 @@ public class SP {
         count = identityKeys.count + signedPreKeys.count + preKeys.count
         progressEvent?(["progress": count, "total": totalKeys])
 
-        // Phase 2: publish the account and store the keys. A failure here is a storage failure; the account state
-        // is removed again when there was none before, so a failed login does not look like a logged-in device.
-        let hadAccount = defaults.string(forKey: SPDefaultsKey.userId) != nil
+        // Phase 2: publish the account and store the keys. A failure here is a storage failure, and the device is
+        // reset: a half-written set of keys, or old rows beside a partial new set, is worse than no account, and
+        // the caller treats false as a failed login either way.
         defaults.set(userId, forKey: SPDefaultsKey.userId)
         do {
             guard storePassword(password, for: userId) else { throw SPError.storage("password not stored") }
@@ -272,9 +411,16 @@ public class SP {
             for key in preKeys {
                 try store(preKey: key, manager: manager, keyHelper: keyHelper)
             }
+            // The account's backup: the salt and set its v2 rows carry; a v1 row means the account should upgrade.
+            let backup = KeyBundleReencryption.backupState(of: bundle)
+            if let salt = backup.saltBase64 {
+                defaults.set(salt, forKey: SPDefaultsKey.backupSalt)
+                defaults.set(Int(backup.parameterSet), forKey: SPDefaultsKey.backupParameterSet)
+            }
+            defaults.set(backup.anyV1, forKey: SPDefaultsKey.backupUpgradeNeeded)
         } catch {
-            spLog("reInitialize failed: \(error)")
-            if !hadAccount { resetDatabase() }
+            spLog("reInitialize failed, device reset: \(error)")
+            resetDatabase()
             return false
         }
 
@@ -300,7 +446,10 @@ public class SP {
         let signature: Data?
         let active: Bool
 
-        init(entry: [String: Any], password: String, kind: String) throws {
+        /// `open` recovers the private key in whatever backup format the row is in (v1 or v2).
+        init(entry: [String: Any], keyType: String, password: String, userId: String,
+             open: (String, String, String, String, String, UInt32) throws -> Data) throws {
+            let kind = keyType
             guard let id = spUInt32(entry["id"]), let publicKey = spBase64(entry["public"]),
                   let cipher = entry["cipher"] as? String, let salt = entry["salt"] as? String else {
                 throw SPError.malformedInput("\(kind) entry is missing a field")
@@ -310,7 +459,7 @@ public class SP {
             }
             let timestamp = spInt64(entry["timestamp"]) ?? 0
             guard timestamp >= 0 else { throw SPError.malformedInput("\(kind) \(id): negative timestamp") }
-            let privateKey = try PasswordCrypto.decrypt(cipherBase64: cipher, saltBase64: salt, password: password)
+            let privateKey = try open(cipher, salt, password, userId, keyType, id)
             guard privateKey.count == KeyLimits.privateKeyLength else {
                 throw SPError.cryptoFailure("\(kind) \(id): recovered key has unexpected length")
             }
@@ -355,7 +504,7 @@ public class SP {
         var stored = 0
         for entry in preKeys {
             do {
-                try store(preKey: try RestoredKey(entry: entry, password: password, kind: "prekey"), manager: manager, keyHelper: keyHelper)
+                try store(preKey: try RestoredKey(entry: entry, keyType: "pk", password: password, userId: myUserId, open: openPrivateKey), manager: manager, keyHelper: keyHelper)
                 stored += 1
             } catch {
                 spLog("decryptPreKeys: \(error)")
@@ -890,7 +1039,7 @@ public class SP {
         do {
             let manager = try encryptionManager()
             let identityKey = manager.storage.generateIdentityKeyPair().identityKeyPair
-            let encrypted = try PasswordCrypto.encrypt(identityKey.privateKey, password: password)
+            let encrypted = try sealPrivateKey(identityKey.privateKey, keyType: "ik", keyId: UInt32(clamping: defaults.integer(forKey: SPDefaultsKey.activeIdentityKeyId)), password: password, userId: myUserId)
             return ["id": defaults.integer(forKey: SPDefaultsKey.activeIdentityKeyId),
                     "public": identityKey.publicKey.base64EncodedString(),
                     "cipher": encrypted.cipher,
@@ -938,7 +1087,7 @@ public class SP {
             }
             defaults.set(signedPreKey.preKeyId, forKey: SPDefaultsKey.activeSignedPreKeyId)
             defaults.set(UInt64(signedPreKey.unixTimestamp) ?? UInt64(Date().timestamp), forKey: SPDefaultsKey.activeSignedPreKeyTimestamp)
-            let encrypted = try PasswordCrypto.encrypt(keyPair.privateKey, password: password)
+            let encrypted = try sealPrivateKey(keyPair.privateKey, keyType: "spk", keyId: signedPreKey.preKeyId, password: password, userId: myUserId)
             return ["id": signedPreKey.preKeyId,
                     "public": keyPair.publicKey.base64EncodedString(),
                     "signature": signedPreKey.signature.base64EncodedString(),
@@ -972,7 +1121,7 @@ public class SP {
             var preKeysArray = [[String: Any]]()
             for preKey in preKeys {
                 guard let keyPair = preKey.keyPair else { throw SPError.cryptoFailure("prekey without key pair") }
-                let encrypted = try PasswordCrypto.encrypt(keyPair.privateKey, password: password)
+                let encrypted = try sealPrivateKey(keyPair.privateKey, keyType: "pk", keyId: preKey.preKeyId, password: password, userId: myUserId)
                 preKeysArray.append(["id": preKey.preKeyId,
                                      "public": keyPair.publicKey.base64EncodedString(),
                                      "cipher": encrypted.cipher,
@@ -997,22 +1146,24 @@ public class SP {
      * @return Dictionary containing an array of identity keys, an array of signed prekeys and an array of prekeys
      */
     public func reEncryptKeys(password: String, progressEvent: (([String: Any]) -> Void)?) -> [String: Any] {
-        guard let manager = try? encryptionManager() else { return [:] }
+        guard let manager = try? encryptionManager(), let target = try? freshBackupTarget(password: password) else { return [:] }
         let preKeys = manager.storage.loadPreKeys()
         let signedPreKeys = manager.storage.loadSignedPreKeys()
         let identityKeys = manager.storage.loadIdentityKeys()
         let totalKeys = preKeys.count + signedPreKeys.count + identityKeys.count
         var progress = 0
-        func encrypt(_ id: UInt32, _ privateKey: Data) -> [String: Any]? {
-            guard let encrypted = try? PasswordCrypto.encrypt(privateKey, password: password) else { return nil }
+        let userId = myUserId
+        func encrypt(_ id: UInt32, _ keyType: String, _ privateKey: Data) -> [String: Any]? {
+            guard let encrypted = try? sealedEntry(target, privateKey, keyType, id, userId: userId) else { return nil }
             progress += 1
             progressEvent?(["progress": progress, "total": totalKeys])
             return ["id": id, "cipher": encrypted.cipher, "salt": encrypted.salt]
         }
         var map = [String: Any]()
-        map["preKeys"] = preKeys.compactMap { key in key.keyPair.flatMap { encrypt(key.preKeyId, $0.privateKey) } }
-        map["signedPreKeys"] = signedPreKeys.compactMap { key in key.keyPair.flatMap { encrypt(key.preKeyId, $0.privateKey) } }
-        map["identityKeys"] = identityKeys.compactMap { id, pair in encrypt(id, pair.privateKey) }
+        map["preKeys"] = preKeys.compactMap { key in key.keyPair.flatMap { encrypt(key.preKeyId, "pk", $0.privateKey) } }
+        map["signedPreKeys"] = signedPreKeys.compactMap { key in key.keyPair.flatMap { encrypt(key.preKeyId, "spk", $0.privateKey) } }
+        map["identityKeys"] = identityKeys.compactMap { id, pair in encrypt(id, "ik", pair.privateKey) }
+        remember(target)
         return map
     }
 
@@ -1026,9 +1177,39 @@ public class SP {
      */
     public func reEncryptKeys(bundle: [String: Any], currentPassword: String, newPassword: String,
                               progressEvent: (([String: Any]) -> Void)?) throws -> [String: Any] {
-        return try KeyBundleReencryption.reencrypt(bundle: bundle, currentPassword: currentPassword, newPassword: newPassword,
-                                                   keyMatches: { KeyPair.privateKey($0, matchesPublicKey: $1) },
-                                                   progress: progressEvent)
+        // A password change writes backup format v2 under a fresh backup salt (server/KEY_BACKUP.md).
+        return try reseal(bundle: bundle, currentPassword: currentPassword, target: try freshBackupTarget(password: newPassword), progress: progressEvent)
+    }
+
+    /**
+     * Moves the account's key ciphers to backup format v2 under the current password, after a login that returned
+     * v1 rows (`needsBackupUpgrade()`). `bundle` is the key bundle the login returned; the result has the three
+     * arrays with `id`, `cipher` and `salt`, every cipher v2 under the account's one backup salt (the one its v2
+     * rows already carry, or a fresh one), ready for the server's upgrade endpoint with the login password hash.
+     *
+     * @throws SPError when a row does not decrypt or does not belong to its public key; nothing partial is returned.
+     */
+    public func upgradeKeyCiphers(bundle: [String: Any], password: String, progressEvent: (([String: Any]) -> Void)?) throws -> [String: Any] {
+        return try reseal(bundle: bundle, currentPassword: password, target: try accountBackupTarget(password: password), progress: progressEvent)
+    }
+
+    /// To be called once the server accepted the upgrade; until then a failed upload is retried, not forgotten.
+    public func backupUpgradeDone() {
+        defaults.set(false, forKey: SPDefaultsKey.backupUpgradeNeeded)
+    }
+
+    private func reseal(bundle: [String: Any], currentPassword: String, target: BackupTarget, progress: (([String: Any]) -> Void)?) throws -> [String: Any] {
+        let userId = myUserId
+        let result = try KeyBundleReencryption.reseal(
+            bundle: bundle,
+            open: { cipher, salt, keyType, id in
+                try self.openPrivateKey(cipher: cipher, salt: salt, password: currentPassword, userId: userId, keyType: keyType, keyId: id)
+            },
+            seal: { privateKey, keyType, id in try self.sealedEntry(target, privateKey, keyType, id, userId: userId) },
+            keyMatches: { KeyPair.privateKey($0, matchesPublicKey: $1) },
+            progress: progress)
+        remember(target)
+        return result
     }
 
     /****************************** END OF USER KEYS METHODS ******************************/
@@ -1256,6 +1437,9 @@ public class SP {
         for key in SPDefaultsKey.all {
             suite.removeObject(forKey: key)
         }
+        Self.kekLock.lock()
+        Self.kekCache.removeAll()
+        Self.kekLock.unlock()
     }
 
     /**

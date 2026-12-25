@@ -80,9 +80,13 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -119,6 +123,13 @@ public class StickProtocol {
     // One recipient cache per process, on the application context. Recipient.java reaches it statically because
     // the Signal stores have no handle on the StickProtocol instance; it exists as soon as one has been constructed.
     private static volatile LiveRecipientCache recipientCache;
+    /**
+     * Key encryption keys of backup format v2 (server/KEY_BACKUP.md), one per password, salt and Argon2id
+     * parameter set met in this process (a password change derives the new password's key for a fresh salt, and a
+     * write under the old password must not find it), derived once and kept in memory only: Argon2id at 64 MiB is paid once per
+     * unlock, not once per key. Cleared on {@link #resetDatabase()}.
+     */
+    private static final Map<String, byte[]> KEK_CACHE = new ConcurrentHashMap<>();
 
     /***
      * The StickProtocol constructor takes 2 arguments, the application context, and the application
@@ -161,6 +172,9 @@ public class StickProtocol {
             HashMap<String, String> serviceMap = new HashMap();
             serviceMap.put("service", passwordKey);
             keychain.setGenericPassword(userId, userId, password, serviceMap);
+            PreferenceManager.getDefaultSharedPreferences(context).edit().putString("userId", userId).apply();
+            BackupTarget backup = freshBackupTarget(password);
+            backup.remember();
 
             // Generate password salt
             SecureRandom randomSalt = new SecureRandom();
@@ -189,7 +203,7 @@ public class StickProtocol {
                 JSONObject preKey = new JSONObject();
                 preKey.put("id", preKeys.get(i).getId());
                 preKey.put("public", Base64.encodeBytes(preKeys.get(i).getKeyPair().getPublicKey().serialize()));
-                HashMap<String, String> cipherMap = pbEncrypt(preKeys.get(i).getKeyPair().getPrivateKey().serialize(), password);
+                HashMap<String, String> cipherMap = sealPrivateKey(preKeys.get(i).getKeyPair().getPrivateKey().serialize(), "pk", preKeys.get(i).getId(), password, userId);
                 preKey.put("cipher", cipherMap.get("cipher"));
                 preKey.put("salt", cipherMap.get("salt"));
                 preKeysArray.put(preKey);
@@ -207,7 +221,7 @@ public class StickProtocol {
             signedPreKeyJson.put("id", Preferences.getActiveSignedPreKeyId(context));
             signedPreKeyJson.put("public", Base64.encodeBytes(signedPreKey.getKeyPair().getPublicKey().serialize()));
             signedPreKeyJson.put("signature", Base64.encodeBytes(signedPreKey.getSignature()));
-            HashMap<String, String> signedCipherMap = pbEncrypt(signedPreKey.getKeyPair().getPrivateKey().serialize(), password);
+            HashMap<String, String> signedCipherMap = sealPrivateKey(signedPreKey.getKeyPair().getPrivateKey().serialize(), "spk", Preferences.getActiveSignedPreKeyId(context), password, userId);
             signedPreKeyJson.put("cipher", signedCipherMap.get("cipher"));
             signedPreKeyJson.put("salt", signedCipherMap.get("salt"));
             signedPreKeyJson.put("timestamp", Long.toString(signedPreKey.getTimestamp()));
@@ -215,7 +229,7 @@ public class StickProtocol {
             JSONObject identityKeyJson = new JSONObject();
             identityKeyJson.put("id", Preferences.getActiveIdentityKeyId(context));
             identityKeyJson.put("public", Base64.encodeBytes(identityKey.getPublicKey().serialize()));
-            HashMap<String, String> identityCipherMap = pbEncrypt(identityKey.getPrivateKey().serialize(), password);
+            HashMap<String, String> identityCipherMap = sealPrivateKey(identityKey.getPrivateKey().serialize(), "ik", Preferences.getActiveIdentityKeyId(context), password, userId);
             identityKeyJson.put("cipher", identityCipherMap.get("cipher"));
             identityKeyJson.put("salt", identityCipherMap.get("salt"));
             identityKeyJson.put("timestamp", Preferences.getActiveIdentityKeyTimestamp(context));
@@ -244,6 +258,15 @@ public class StickProtocol {
      * The StickProtocol Re-Initialize method to decrypt the user's keys and re-establish the sticky
      * sessions. Needs to be called once, at login time.
      *
+     * Every key of the bundle is decrypted (backup format v1 or v2, decided per row, server/KEY_BACKUP.md) and
+     * checked against its public key before anything is written, so a wrong password, a malformed bundle or a
+     * row the server altered changes nothing on the device and the login is reported as failed. A sticky session
+     * that cannot be re-established is logged and skipped: it is fetched again when it is next needed.
+     *
+     * The account's backup salt and parameter set are taken from its v2 rows; when the bundle holds any v1 row,
+     * {@link #needsBackupUpgrade()} becomes true and the app should call {@link #upgradeKeyCiphers} in the
+     * background and post the result to the server's upgrade endpoint.
+     *
      * @param bundle - JSONObject that needs to contain the following:
      *               * An array of identity keys
      *               * An array of signed prekeys
@@ -255,137 +278,204 @@ public class StickProtocol {
      * @param progressEvent - (optional) A ProgressEvent interface can be implemented to provide progress
      *                        feedback to the user while the keys are being decrypted and the sessions
      *                        re-established.
+     * @return whether every key was decrypted, checked and stored. False means the login failed: a refused bundle
+     *         (wrong password, malformed, altered) leaves the device exactly as it was; a storage failure after the
+     *         checks resets the device, so it never holds a partial account.
      */
-    public void reInitialize(JSONObject bundle, String password, String userId, ProgressEvent progressEvent) {
+    public boolean reInitialize(JSONObject bundle, String password, String userId, ProgressEvent progressEvent) {
+        List<RestoredKey> identityKeys = new ArrayList<>();
+        List<RestoredKey> signedPreKeys = new ArrayList<>();
+        List<RestoredKey> preKeys = new ArrayList<>();
+        JSONArray senderKeys;
+        int localId;
+        BackupState backup;
+        int[] progress = {0};
+        int totalKeys;
+        // Phase 1: parse, decrypt and check every key. Nothing is written yet.
+        try {
+            localId = bundle.getInt("localId");
+            senderKeys = bundle.optJSONArray("senderKeys");
+            if (senderKeys == null) senderKeys = new JSONArray();
+            JSONArray identityKeyEntries = bundle.getJSONArray("identityKeys");
+            JSONArray signedPreKeyEntries = bundle.getJSONArray("signedPreKeys");
+            JSONArray preKeyEntries = bundle.getJSONArray("preKeys");
+            totalKeys = identityKeyEntries.length() + signedPreKeyEntries.length() + preKeyEntries.length() + senderKeys.length();
+            backup = BackupState.of(identityKeyEntries, signedPreKeyEntries, preKeyEntries);
+            for (int i = 0; i < identityKeyEntries.length(); i++) {
+                identityKeys.add(new RestoredKey(identityKeyEntries.getJSONObject(i), "ik", password, userId));
+                progress[0] = report(progressEvent, progress[0], totalKeys);
+            }
+            for (int i = 0; i < signedPreKeyEntries.length(); i++) {
+                signedPreKeys.add(new RestoredKey(signedPreKeyEntries.getJSONObject(i), "spk", password, userId));
+                progress[0] = report(progressEvent, progress[0], totalKeys);
+            }
+            for (int i = 0; i < preKeyEntries.length(); i++) {
+                preKeys.add(new RestoredKey(preKeyEntries.getJSONObject(i), "pk", password, userId));
+                progress[0] = report(progressEvent, progress[0], totalKeys);
+            }
+            int activeIdentityKeys = 0, activeSignedPreKeys = 0;
+            for (RestoredKey key : identityKeys) if (key.active) activeIdentityKeys++;
+            for (RestoredKey key : signedPreKeys) {
+                if (key.active) activeSignedPreKeys++;
+                if (key.signature == null) throw new IllegalArgumentException("signed prekey " + key.id + " without signature");
+            }
+            // Exactly one active key of each kind; without them a later lookup would generate an identity the
+            // server has never seen.
+            if (activeIdentityKeys != 1) throw new IllegalArgumentException("bundle has " + activeIdentityKeys + " active identity keys");
+            if (activeSignedPreKeys != 1) throw new IllegalArgumentException("bundle has " + activeSignedPreKeys + " active signed prekeys");
+        } catch (Exception e) {
+            Log.e(TAG, "reInitialize: bundle refused", e);
+            return false;
+        }
+
+        // Phase 2: publish the account and store the keys. A failure here is a storage failure, and the device is
+        // reset: a half-written set of keys, or old rows beside a partial new set, is worse than no account, and
+        // the caller treats false as a failed login either way.
         try {
             PreferenceManager.getDefaultSharedPreferences(context).edit().putString("userId", userId).apply();
-
-            // Store password in BlockStore/KeyStore
             HashMap<String, String> serviceMap = new HashMap();
             serviceMap.put("service", passwordKey);
             keychain.setGenericPassword(userId, userId, password, serviceMap);
-
-
             SignalProtocolStore store = new MyProtocolStore(context);
-            Preferences.setLocalRegistrationId(context, bundle.getInt("localId"));
-            JSONArray preKeys = (JSONArray) bundle.get("preKeys");
-            JSONArray senderKeys = (JSONArray) bundle.get("senderKeys");
-            JSONArray signedPreKeys = (JSONArray) bundle.get("signedPreKeys");
-            JSONArray identityKeys = (JSONArray) bundle.get("identityKeys");
-            int totalKeys = identityKeys.length() + signedPreKeys.length() + preKeys.length() + senderKeys.length();
-            int progress = 0;
-
-            for (int i = 0; i < identityKeys.length(); i++) {
-                JSONObject IKJson = identityKeys.getJSONObject(i);
-                IdentityKey publicKey = new IdentityKey(Base64.decode((String) IKJson.getString("public")), 0);
-                byte[] identityCipher = pbDecrypt((String) IKJson.getString("cipher"), (String) IKJson.getString("salt"), password);
-                ECPrivateKey privateKey = Curve.decodePrivatePoint(identityCipher);
-                ECKeyPair ecKeyPair = new ECKeyPair(publicKey.getPublicKey(), privateKey);
-                int identityKeyId = IKJson.getInt("id");
-                IdentityKeyRecord identityKeyRecord = new IdentityKeyRecord(identityKeyId, parseLong(IKJson.getString("timestamp")), ecKeyPair);
-                DatabaseFactory.getIdentityKeyDatabase(context).insertIdentityKey(identityKeyId, identityKeyRecord);
-                if (IKJson.getBoolean("active")) {
-                    Preferences.setNextIdentityKeyId(context, identityKeyId + 1);
-                    Preferences.setActiveIdentityKeyId(context, identityKeyId);
-                    Preferences.setActiveIdentityKeyTimestamp(context, parseLong(IKJson.getString("timestamp")));
-                }
-
-                // PROGRESS
-                progress += 1;
-                if (progressEvent != null) {
-                    JSONObject event = new JSONObject();
-                    event.put("progress", progress);
-                    event.put("total", totalKeys);
-                    progressEvent.execute(event);
+            Preferences.setLocalRegistrationId(context, localId);
+            for (RestoredKey key : identityKeys) {
+                IdentityKey publicKey = new IdentityKey(key.publicKey, 0);
+                ECKeyPair ecKeyPair = new ECKeyPair(publicKey.getPublicKey(), Curve.decodePrivatePoint(key.privateKey));
+                DatabaseFactory.getIdentityKeyDatabase(context).insertIdentityKey(key.id, new IdentityKeyRecord(key.id, key.timestamp, ecKeyPair));
+                if (key.active) {
+                    Preferences.setNextIdentityKeyId(context, key.id + 1);
+                    Preferences.setActiveIdentityKeyId(context, key.id);
+                    Preferences.setActiveIdentityKeyTimestamp(context, key.timestamp);
                 }
             }
-
-            for (int i = 0; i < signedPreKeys.length(); i++) {
-                JSONObject SPKJson = signedPreKeys.getJSONObject(i);
-                ECPublicKey sigPublicKey = Curve.decodePoint(Base64.decode((String) SPKJson.getString("public")), 0);
-                byte[] signedCipher = pbDecrypt((String) SPKJson.getString("cipher"), (String) SPKJson.getString("salt"), password);
-                ECPrivateKey sigPrivateKey = Curve.decodePrivatePoint(signedCipher);
-                ECKeyPair sigKeyPair = new ECKeyPair(sigPublicKey, sigPrivateKey);
-                int signedPreKeId = (int) SPKJson.get("id");
-                SignedPreKeyRecord record = new SignedPreKeyRecord(signedPreKeId, parseLong(SPKJson.getString("timestamp")), sigKeyPair, Base64.decode(SPKJson.getString("signature")));
-                store.storeSignedPreKey(signedPreKeId, record);
-                if (SPKJson.getBoolean("active")) {
-                    Preferences.setActiveSignedPreKeyId(context, signedPreKeId);
-                    Preferences.setActiveSignedPreKeyTimestamp(context, parseLong(SPKJson.getString("timestamp")));
-                    Preferences.setNextSignedPreKeyId(context, signedPreKeId + 1);
-                }
-
-                // PROGRESS
-                progress += 1;
-                if (progressEvent != null) {
-                    JSONObject event = new JSONObject();
-                    event.put("progress", progress);
-                    event.put("total", totalKeys);
-                    progressEvent.execute(event);
+            for (RestoredKey key : signedPreKeys) {
+                ECKeyPair keyPair = new ECKeyPair(Curve.decodePoint(key.publicKey, 0), Curve.decodePrivatePoint(key.privateKey));
+                store.storeSignedPreKey(key.id, new SignedPreKeyRecord(key.id, key.timestamp, keyPair, key.signature));
+                if (key.active) {
+                    Preferences.setActiveSignedPreKeyId(context, key.id);
+                    Preferences.setActiveSignedPreKeyTimestamp(context, key.timestamp);
+                    Preferences.setNextSignedPreKeyId(context, key.id + 1);
                 }
             }
-
-            for (int i = 0; i < preKeys.length(); i++) {
-                JSONObject preKeyJson = preKeys.getJSONObject(i);
-                ECPublicKey prePubKey = Curve.decodePoint(Base64.decode(preKeyJson.getString("public")), 0);
-                byte[] cipher = pbDecrypt(preKeyJson.getString("cipher"), preKeyJson.getString("salt"), password);
-                ECPrivateKey prePrivKey = Curve.decodePrivatePoint(cipher);
-                ECKeyPair preKey = new ECKeyPair(prePubKey, prePrivKey);
-                PreKeyRecord pkRecord = new PreKeyRecord(preKeyJson.getInt("id"), preKey);
-                store.storePreKey(preKeyJson.getInt("id"), pkRecord);
-
-                // PROGRESS
-                progress += 1;
-                if (progressEvent != null) {
-                    JSONObject event = new JSONObject();
-                    event.put("progress", progress);
-                    event.put("total", totalKeys);
-                    progressEvent.execute(event);
-                }
+            for (RestoredKey key : preKeys) {
+                ECKeyPair keyPair = new ECKeyPair(Curve.decodePoint(key.publicKey, 0), Curve.decodePrivatePoint(key.privateKey));
+                store.storePreKey(key.id, new PreKeyRecord(key.id, keyPair));
             }
-
-            // OWN SENDER KEYS
-            for (int i = 0; i < senderKeys.length(); i++) {
-                JSONObject senderKeyJson = senderKeys.getJSONObject(i);
-                reinitMyStickySession(userId, senderKeyJson);
-
-                // PROGRESS
-                progress += 1;
-                if (progressEvent != null) {
-                    JSONObject event = new JSONObject();
-                    event.put("progress", progress);
-                    event.put("total", totalKeys);
-                    progressEvent.execute(event);
-                }
-            }
+            if (backup.saltBase64 != null) Preferences.setBackup(context, backup.saltBase64, backup.parameterSet);
+            Preferences.setBackupUpgradeNeeded(context, backup.anyV1);
         } catch (Exception e) {
-            Log.e(TAG, "unexpected", e);
+            Log.e(TAG, "reInitialize: keys not stored; device reset", e);
+            resetDatabase();
+            return false;
+        }
+
+        // Phase 3: the account's own sticky sessions, best effort.
+        for (int i = 0; i < senderKeys.length(); i++) {
+            try {
+                reinitMyStickySession(userId, senderKeys.getJSONObject(i));
+            } catch (Exception e) {
+                Log.e(TAG, "reInitialize: sticky session not re-established; it is fetched again when needed", e);
+            }
+            if (progressEvent != null) {
+                try {
+                    progress[0] += 1;
+                    JSONObject event = new JSONObject();
+                    event.put("progress", progress[0]);
+                    event.put("total", totalKeys);
+                    progressEvent.execute(event);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * One key of a server bundle, decrypted and checked: a 32-byte private scalar that belongs to the entry's
+     * public key. The check is what turns a wrong password, or a row the server altered, into a refused login
+     * instead of a store full of unusable keys; the v2 format refuses before that through its tag.
+     */
+    private final class RestoredKey {
+        final int id;
+        final byte[] publicKey;
+        final byte[] privateKey;
+        final long timestamp;
+        final byte[] signature;
+        final boolean active;
+
+        RestoredKey(JSONObject entry, String keyType, String password, String userId) throws Exception {
+            id = entry.getInt("id");
+            publicKey = Base64.decode(entry.getString("public"));
+            if (publicKey.length != 33) throw new IllegalArgumentException(keyType + " " + id + ": public key has unexpected length");
+            privateKey = openPrivateKey(entry.getString("cipher"), entry.getString("salt"), password, userId, keyType, id);
+            requirePrivateKeyMatches(privateKey, entry.getString("public"), keyType, id);
+            timestamp = entry.has("timestamp") ? parseLong(entry.getString("timestamp")) : 0;
+            if (timestamp < 0) throw new IllegalArgumentException(keyType + " " + id + ": negative timestamp");
+            signature = entry.has("signature") ? Base64.decode(entry.getString("signature")) : null;
+            active = entry.optBoolean("active", false);
+        }
+    }
+
+    /** What a bundle says about the account's backup: the salt and set of its v2 rows, and whether any row is v1. */
+    private static final class BackupState {
+        final String saltBase64;
+        final int parameterSet;
+        final boolean anyV1;
+
+        private BackupState(String saltBase64, int parameterSet, boolean anyV1) {
+            this.saltBase64 = saltBase64;
+            this.parameterSet = parameterSet;
+            this.anyV1 = anyV1;
+        }
+
+        static BackupState of(JSONArray... groups) throws JSONException {
+            String salt = null;
+            int set = 0;
+            boolean anyV1 = false;
+            for (JSONArray group : groups) {
+                for (int i = 0; i < group.length(); i++) {
+                    JSONObject entry = group.getJSONObject(i);
+                    int format = KeyBackup.formatOf(entry.optString("cipher", null));
+                    if (format == 1) anyV1 = true;
+                    if (format == 2 && salt == null) {
+                        salt = entry.getString("salt");
+                        set = KeyBackup.parameterSetOf(entry.getString("cipher"));
+                    }
+                }
+            }
+            return new BackupState(salt, set, anyV1);
         }
     }
 
     /***
      * This method is used to decrypt an array of prekeys. Can be useful to make the above reInitialize method finish faster
      * by decrypting only a limited number of prekeys in the reInitialize method at login, then decrypt
-     * the rest of the prekeys in the background after login.
+     * the rest of the prekeys in the background after login. Each entry is decrypted in its own format and
+     * checked against its public key; an entry that fails is logged and skipped.
      *
      * @param preKeys - JSONArray
-     **
+     * @return the number of prekeys stored
      */
-    public void decryptPreKeys(JSONArray preKeys) throws Exception {
+    public int decryptPreKeys(JSONArray preKeys) throws Exception {
         String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
-        HashMap<String, String> serviceMap = new HashMap();
-        serviceMap.put("service", passwordKey);
-        String password = keychain.getGenericPassword(userId, serviceMap);
-        SignalProtocolStore store = new MyProtocolStore(context);
-        for (int i = 0; i < preKeys.length(); i++) {
-            JSONObject preKeyJson = preKeys.getJSONObject(i);
-            ECPublicKey prePubKey = Curve.decodePoint(Base64.decode(preKeyJson.getString("public")), 0);
-            byte[] cipher = pbDecrypt(preKeyJson.getString("cipher"), preKeyJson.getString("salt"), password);
-            ECPrivateKey prePrivKey = Curve.decodePrivatePoint(cipher);
-            ECKeyPair preKey = new ECKeyPair(prePubKey, prePrivKey);
-            PreKeyRecord pkRecord = new PreKeyRecord(preKeyJson.getInt("id"), preKey);
-            store.storePreKey(preKeyJson.getInt("id"), pkRecord);
+        String password = storedPassword(userId);
+        if (password == null) {
+            Log.e(TAG, "decryptPreKeys: no stored password");
+            return 0;
         }
+        SignalProtocolStore store = new MyProtocolStore(context);
+        int stored = 0;
+        for (int i = 0; i < preKeys.length(); i++) {
+            try {
+                RestoredKey key = new RestoredKey(preKeys.getJSONObject(i), "pk", password, userId);
+                ECKeyPair keyPair = new ECKeyPair(Curve.decodePoint(key.publicKey, 0), Curve.decodePrivatePoint(key.privateKey));
+                store.storePreKey(key.id, new PreKeyRecord(key.id, keyPair));
+                stored += 1;
+            } catch (Exception e) {
+                Log.e(TAG, "decryptPreKeys: entry skipped", e);
+            }
+        }
+        return stored;
     }
 
     /***
@@ -961,7 +1051,7 @@ public class StickProtocol {
             JSONObject identityKeyJson = new JSONObject();
             identityKeyJson.put("id", Preferences.getActiveIdentityKeyId(context));
             identityKeyJson.put("public", Base64.encodeBytes(identityKey.getPublicKey().serialize()));
-            HashMap<String, String> signedCipherMap = pbEncrypt(identityKey.getPrivateKey().serialize(), password);
+            HashMap<String, String> signedCipherMap = sealPrivateKey(identityKey.getPrivateKey().serialize(), "ik", Preferences.getActiveIdentityKeyId(context), password, userId);
             identityKeyJson.put("cipher", signedCipherMap.get("cipher"));
             identityKeyJson.put("salt", signedCipherMap.get("salt"));
             identityKeyJson.put("timestamp", Long.toString(Preferences.getActiveIdentityKeyTimestamp(context)));
@@ -997,7 +1087,7 @@ public class StickProtocol {
             signedPreKeyJson.put("id", Preferences.getActiveSignedPreKeyId(context));
             signedPreKeyJson.put("public", Base64.encodeBytes(signedPreKey.getKeyPair().getPublicKey().serialize()));
             signedPreKeyJson.put("signature", Base64.encodeBytes(signedPreKey.getSignature()));
-            HashMap<String, String> signedCipherMap = pbEncrypt(signedPreKey.getKeyPair().getPrivateKey().serialize(), password);
+            HashMap<String, String> signedCipherMap = sealPrivateKey(signedPreKey.getKeyPair().getPrivateKey().serialize(), "spk", Preferences.getActiveSignedPreKeyId(context), password, userId);
             signedPreKeyJson.put("cipher", signedCipherMap.get("cipher"));
             signedPreKeyJson.put("salt", signedCipherMap.get("salt"));
             signedPreKeyJson.put("timestamp", Long.toString(signedPreKey.getTimestamp()));
@@ -1026,7 +1116,7 @@ public class StickProtocol {
                 JSONObject preKey = new JSONObject();
                 preKey.put("id", preKeys.get(i).getId());
                 preKey.put("public", Base64.encodeBytes(preKeys.get(i).getKeyPair().getPublicKey().serialize()));
-                HashMap<String, String> cipherMap = pbEncrypt(preKeys.get(i).getKeyPair().getPrivateKey().serialize(), password);
+                HashMap<String, String> cipherMap = sealPrivateKey(preKeys.get(i).getKeyPair().getPrivateKey().serialize(), "pk", preKeys.get(i).getId(), password, userId);
                 preKey.put("cipher", cipherMap.get("cipher"));
                 preKey.put("salt", cipherMap.get("salt"));
                 preKeysArray.put(preKey);
@@ -1039,10 +1129,12 @@ public class StickProtocol {
     }
 
     /***
-     * This method is used to reEncrypt the identity keys, signed prekeys and prekeys. Typically,
-     * would be needed when changing the password.
+     * This method is used to reEncrypt the identity keys, signed prekeys and prekeys this device holds. Typically,
+     * would be needed when changing the password. Writes backup format v2 under a fresh backup salt, as a password
+     * change must (server/KEY_BACKUP.md). Prefer {@link #reEncryptKeys(JSONObject, String, String, ProgressEvent)},
+     * which covers keys other devices of the account created.
      *
-     * @param password - String, plaintext password
+     * @param password - String, plaintext (new) password
      * @param progressEvent - (optional) A ProgressEvent interface can be implemented to provide progress
      *                        feedback to the user while the keys are being encrypted
      *
@@ -1050,70 +1142,34 @@ public class StickProtocol {
      */
     public JSONObject reEncryptKeys(String password, ProgressEvent progressEvent)  {
         try {
+            String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
             MyProtocolStore store = new MyProtocolStore(context);
             List<PreKeyRecord> preKeys = store.loadPreKeys();
             List<SignedPreKeyRecord> signedPreKeys = store.loadSignedPreKeys();
             List<IdentityKeyRecord> identityKeys = store.loadIdentityKeys();
             int total = identityKeys.size() + signedPreKeys.size() + preKeys.size();
             int progress = 0;
+            BackupTarget target = freshBackupTarget(password);
             JSONArray preKeysArray = new JSONArray();
-            for (int i=0; i<preKeys.size(); i++) {
-                JSONObject key = new JSONObject();
-                key.put("id", preKeys.get(i).getId());
-                HashMap<String, String> cipherMap = pbEncrypt(preKeys.get(i).getKeyPair().getPrivateKey().serialize(), password);
-                key.put("cipher", cipherMap.get("cipher"));
-                key.put("salt", cipherMap.get("salt"));
-                preKeysArray.put(key);
-
-                // PROGRESS
-                progress += 1;
-                if (progressEvent != null) {
-                    JSONObject event = new JSONObject();
-                    event.put("progress", progress);
-                    event.put("total", total);
-                    progressEvent.execute(event);
-                }
+            for (PreKeyRecord record : preKeys) {
+                preKeysArray.put(sealedEntry(target, record.getKeyPair().getPrivateKey().serialize(), "pk", record.getId(), userId));
+                progress = report(progressEvent, progress, total);
             }
             JSONArray signedPreKeysArray = new JSONArray();
-            for (int i=0; i<signedPreKeys.size(); i++) {
-                JSONObject key = new JSONObject();
-                key.put("id", signedPreKeys.get(i).getId());
-                HashMap<String, String> cipherMap = pbEncrypt(signedPreKeys.get(i).getKeyPair().getPrivateKey().serialize(), password);
-                key.put("cipher", cipherMap.get("cipher"));
-                key.put("salt", cipherMap.get("salt"));
-                signedPreKeysArray.put(key);
-
-                // PROGRESS
-                progress += 1;
-                if (progressEvent != null) {
-                    JSONObject event = new JSONObject();
-                    event.put("progress", progress);
-                    event.put("total", total);
-                    progressEvent.execute(event);
-                }
+            for (SignedPreKeyRecord record : signedPreKeys) {
+                signedPreKeysArray.put(sealedEntry(target, record.getKeyPair().getPrivateKey().serialize(), "spk", record.getId(), userId));
+                progress = report(progressEvent, progress, total);
             }
             JSONArray identityKeysArray = new JSONArray();
-            for (int i=0; i<identityKeys.size(); i++) {
-                JSONObject key = new JSONObject();
-                key.put("id", identityKeys.get(i).getId());
-                HashMap<String, String> cipherMap = pbEncrypt(identityKeys.get(i).getKeyPair().getPrivateKey().serialize(), password);
-                key.put("cipher", cipherMap.get("cipher"));
-                key.put("salt", cipherMap.get("salt"));
-                identityKeysArray.put(key);
-
-                // PROGRESS
-                progress += 1;
-                if (progressEvent != null) {
-                    JSONObject event = new JSONObject();
-                    event.put("progress", progress);
-                    event.put("total", total);
-                    progressEvent.execute(event);
-                }
+            for (IdentityKeyRecord record : identityKeys) {
+                identityKeysArray.put(sealedEntry(target, record.getKeyPair().getPrivateKey().serialize(), "ik", record.getId(), userId));
+                progress = report(progressEvent, progress, total);
             }
             JSONObject map = new JSONObject();
             map.put("preKeys", preKeysArray);
             map.put("signedPreKeys", signedPreKeysArray);
             map.put("identityKeys", identityKeysArray);
+            target.remember();
             return map;
         } catch (Exception e) {
             Log.e(TAG, "unexpected", e);
@@ -1122,47 +1178,84 @@ public class StickProtocol {
     }
 
     /**
-     * Re-encrypts every private key in the server's key bundle under a new password.
+     * Re-encrypts every private key in the server's key bundle under a new password, in backup format v2 under a
+     * fresh backup salt (server/KEY_BACKUP.md).
      *
      * Unlike {@link #reEncryptKeys(String, ProgressEvent)}, which re-encrypts the keys this device holds, this
      * covers keys another device of the account created after this device logged in; the server refuses a password
      * change that does not cover every stored key. `bundle` is the key bundle the server returns for the current
-     * password (`preKeys`, `signedPreKeys`, `identityKeys`, each entry with `id`, `cipher`, `salt`).
+     * password (`preKeys`, `signedPreKeys`, `identityKeys`, each entry with `id`, `cipher`, `salt`, and `public`
+     * when the server has it); each row is decrypted in its own format.
      *
-     * @throws Exception when a cipher does not decrypt with the current password; nothing is partially returned.
+     * @throws Exception when a cipher does not decrypt with the current password or a recovered key does not belong
+     *         to its public key; nothing is partially returned.
      */
     public JSONObject reEncryptKeys(JSONObject bundle, String currentPassword, String newPassword, ProgressEvent progressEvent) throws Exception {
+        String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
+        JSONObject result = resealBundle(bundle, currentPassword, userId, freshBackupTarget(newPassword), progressEvent);
+        return result;
+    }
+
+    /**
+     * Moves the account's key ciphers to backup format v2 under the current password, after a login that returned
+     * v1 rows ({@link #needsBackupUpgrade()}). `bundle` is the key bundle the login returned; the result has the
+     * three arrays with `id`, `cipher` and `salt`, every cipher v2 under the account's one backup salt (the one its
+     * v2 rows already carry, or a fresh one), ready for the server's upgrade endpoint together with the login
+     * password hash. Rows already in v2 under that salt are re-sealed too; the result is a complete set. Call
+     * {@link #backupUpgradeDone()} when the server accepted it.
+     *
+     * @throws Exception when a row does not decrypt or does not belong to its public key; nothing partial is returned.
+     */
+    public JSONObject upgradeKeyCiphers(JSONObject bundle, String password, ProgressEvent progressEvent) throws Exception {
+        String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
+        return resealBundle(bundle, password, userId, accountBackupTarget(password), progressEvent);
+    }
+
+    /** Whether the last login returned a key in backup format v1, so {@link #upgradeKeyCiphers} should run. */
+    public boolean needsBackupUpgrade() {
+        return Preferences.getBackupUpgradeNeeded(context);
+    }
+
+    /** To be called once the server accepted the upgrade; until then a failed upload is retried, not forgotten. */
+    public void backupUpgradeDone() {
+        Preferences.setBackupUpgradeNeeded(context, false);
+    }
+
+    private JSONObject resealBundle(JSONObject bundle, String currentPassword, String userId, BackupTarget target, ProgressEvent progressEvent) throws Exception {
         String[] groups = {"preKeys", "signedPreKeys", "identityKeys"};
+        String[] keyTypes = {"pk", "spk", "ik"};
         int total = 0;
         for (String group : groups) total += bundle.getJSONArray(group).length();
         int progress = 0;
         JSONObject result = new JSONObject();
-        for (String group : groups) {
-            JSONArray source = bundle.getJSONArray(group);
-            JSONArray target = new JSONArray();
+        for (int g = 0; g < groups.length; g++) {
+            JSONArray source = bundle.getJSONArray(groups[g]);
+            JSONArray out = new JSONArray();
             for (int i = 0; i < source.length(); i++) {
                 JSONObject entry = source.getJSONObject(i);
-                byte[] privateKey = pbDecrypt(entry.getString("cipher"), entry.getString("salt"), currentPassword);
-                // A ciphertext decrypts under any password; only the key's shape and its public key tell a
+                int id = entry.getInt("id");
+                byte[] privateKey = openPrivateKey(entry.getString("cipher"), entry.getString("salt"), currentPassword, userId, keyTypes[g], id);
+                // A v1 ciphertext decrypts under any password; only the key's shape and its public key tell a
                 // damaged or wrongly decrypted entry from a good one. Nothing is re-encrypted that could not be used.
-                requirePrivateKeyMatches(privateKey, entry.optString("public", null), group, entry.getInt("id"));
-                HashMap<String, String> cipherMap = pbEncrypt(privateKey, newPassword);
-                JSONObject key = new JSONObject();
-                key.put("id", entry.getInt("id"));
-                key.put("cipher", cipherMap.get("cipher"));
-                key.put("salt", cipherMap.get("salt"));
-                target.put(key);
-                progress += 1;
-                if (progressEvent != null) {
-                    JSONObject event = new JSONObject();
-                    event.put("progress", progress);
-                    event.put("total", total);
-                    progressEvent.execute(event);
-                }
+                requirePrivateKeyMatches(privateKey, entry.optString("public", null), keyTypes[g], id);
+                out.put(sealedEntry(target, privateKey, keyTypes[g], id, userId));
+                progress = report(progressEvent, progress, total);
             }
-            result.put(group, target);
+            result.put(groups[g], out);
         }
+        target.remember();
         return result;
+    }
+
+    private static int report(ProgressEvent progressEvent, int progress, int total) throws JSONException {
+        progress += 1;
+        if (progressEvent != null) {
+            JSONObject event = new JSONObject();
+            event.put("progress", progress);
+            event.put("total", total);
+            progressEvent.execute(event);
+        }
+        return progress;
     }
 
     /**
@@ -1190,6 +1283,155 @@ public class StickProtocol {
 
     /****************************** END OF USER KEYS METHODS ******************************/
 
+
+    /****************************** START OF KEY BACKUP (FORMAT V2) METHODS ******************************/
+
+    /** The salt, parameter set and derived kek a set of rows is sealed under. */
+    private final class BackupTarget {
+        final byte[] salt;
+        final int parameterSet;
+        final byte[] kek;
+
+        BackupTarget(byte[] salt, int parameterSet, byte[] kek) {
+            this.salt = salt;
+            this.parameterSet = parameterSet;
+            this.kek = kek;
+        }
+
+        /** Records this as the account's backup, so later single-key writes (prekey refills, rotations) use it. */
+        void remember() {
+            Preferences.setBackup(context, Base64.encodeBytes(salt), parameterSet);
+        }
+    }
+
+    /** A fresh salt, as a password change or a registration needs; the parameter set is the account's, or measured. */
+    private BackupTarget freshBackupTarget(String password) throws Exception {
+        int set = Preferences.getBackupParameterSet(context);
+        if (!KeyBackup.isKnownParameterSet(set)) set = KeyBackup.chooseParameterSet();
+        byte[] salt = KeyBackup.randomBytes(KeyBackup.SALT_LENGTH);
+        return new BackupTarget(salt, set, kekFor(password, salt, set));
+    }
+
+    /** The account's current backup salt and set when known (from its v2 rows or a previous write), else a fresh one. */
+    private BackupTarget accountBackupTarget(String password) throws Exception {
+        String saltBase64 = Preferences.getBackupSalt(context);
+        int set = Preferences.getBackupParameterSet(context);
+        if (saltBase64 == null || !KeyBackup.isKnownParameterSet(set)) return freshBackupTarget(password);
+        byte[] salt = Base64.decode(saltBase64);
+        return new BackupTarget(salt, set, kekFor(password, salt, set));
+    }
+
+    private byte[] kekFor(String password, byte[] salt, int parameterSet) throws Exception {
+        String cacheKey = KeyBackup.cacheKey(password, salt, parameterSet);
+        byte[] kek = KEK_CACHE.get(cacheKey);
+        if (kek == null) {
+            kek = KeyBackup.deriveKek(password, salt, parameterSet);
+            KEK_CACHE.put(cacheKey, kek);
+        }
+        return kek;
+    }
+
+    private String storedPassword(String userId) {
+        HashMap<String, String> serviceMap = new HashMap();
+        serviceMap.put("service", passwordKey);
+        return keychain.getGenericPassword(userId, serviceMap);
+    }
+
+    /**
+     * Seals a private key in backup format v2 under the account's backup salt and set (a fresh one for an account
+     * that has none yet), bound to its slot. Returns the stored `cipher` and `salt`.
+     */
+    HashMap<String, String> sealPrivateKey(byte[] privateKey, String keyType, int keyId, String password, String userId) throws Exception {
+        BackupTarget target = accountBackupTarget(password);
+        target.remember();
+        HashMap<String, String> map = new HashMap<>();
+        JSONObject entry = sealedEntry(target, privateKey, keyType, keyId, userId);
+        map.put("cipher", entry.getString("cipher"));
+        map.put("salt", entry.getString("salt"));
+        return map;
+    }
+
+    private static JSONObject sealedEntry(BackupTarget target, byte[] privateKey, String keyType, int keyId, String userId) throws Exception {
+        JSONObject entry = new JSONObject();
+        entry.put("id", keyId);
+        entry.put("cipher", Base64.encodeBytes(KeyBackup.seal(target.kek, target.parameterSet, privateKey, KeyBackup.keyAad(userId, keyType, keyId))));
+        entry.put("salt", Base64.encodeBytes(target.salt));
+        return entry;
+    }
+
+    /**
+     * Opens a stored private key in whichever format its row is in: v1 through the per-key Argon2id derivation,
+     * v2 through the account kek for the row's salt and set, with the slot as associated data. Throws when the
+     * cipher is in no known format or does not open.
+     */
+    byte[] openPrivateKey(String cipher, String salt, String password, String userId, String keyType, int keyId) throws Exception {
+        int format = KeyBackup.formatOf(cipher);
+        if (format == 1) return pbDecrypt(cipher, salt, password);
+        if (format == 2) {
+            byte[] saltBytes = Base64.decode(salt);
+            if (saltBytes.length != KeyBackup.SALT_LENGTH) throw new IllegalArgumentException("backup salt has unexpected length");
+            byte[] kek = kekFor(password, saltBytes, KeyBackup.parameterSetOf(cipher));
+            return KeyBackup.open(kek, Base64.decode(cipher), KeyBackup.keyAad(userId, keyType, keyId));
+        }
+        throw new IllegalArgumentException(keyType + " " + keyId + ": cipher is in no known backup format");
+    }
+
+    /**
+     * Derives and caches the account's key encryption key from the stored password, so the first key operation of
+     * the session does not pay for it. Returns false when the account has no v2 backup yet or no stored password.
+     */
+    public boolean unlock() {
+        try {
+            String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
+            String password = storedPassword(userId);
+            String saltBase64 = Preferences.getBackupSalt(context);
+            int set = Preferences.getBackupParameterSet(context);
+            if (password == null || saltBase64 == null || !KeyBackup.isKnownParameterSet(set)) return false;
+            kekFor(password, Base64.decode(saltBase64), set);
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "unlock failed", e);
+            return false;
+        }
+    }
+
+    /**
+     * Encrypts other data of the integrator (a Vault secret, a note) in backup format v2 under the account kek,
+     * bound to the account and a `purpose` string the integrator chooses per kind of data. Returns `cipher` and
+     * `salt` as for a key. Readable with {@link #decryptData}, which also reads data written with
+     * {@link #pbEncrypt} (format v1).
+     */
+    public HashMap<String, String> encryptData(byte[] plaintext, String purpose) throws Exception {
+        String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
+        BackupTarget target = accountBackupTarget(storedPassword(userId));
+        target.remember();
+        HashMap<String, String> map = new HashMap<>();
+        map.put("cipher", Base64.encodeBytes(KeyBackup.seal(target.kek, target.parameterSet, plaintext, KeyBackup.dataAad(userId, purpose))));
+        map.put("salt", Base64.encodeBytes(target.salt));
+        return map;
+    }
+
+    /** Decrypts data written by {@link #encryptData} (v2) or {@link #pbEncrypt} (v1), deciding by the cipher. */
+    public byte[] decryptData(String cipher, String salt, String purpose) throws Exception {
+        String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
+        String password = storedPassword(userId);
+        byte[] raw = KeyBackup.decode(cipher);
+        if (raw != null && raw.length >= 2 + KeyBackup.NONCE_LENGTH + KeyBackup.TAG_LENGTH && raw[0] == KeyBackup.VERSION_2 && KeyBackup.isKnownParameterSet(raw[1])) {
+            // Looks like v2. A v1 cipher starts with these two bytes once in 32768 times and then fails the tag,
+            // so a failed open falls through to the v1 path; a v2 cipher that fails the tag fails there too.
+            byte[] saltBytes = Base64.decode(salt);
+            if (saltBytes.length == KeyBackup.SALT_LENGTH) {
+                try {
+                    return KeyBackup.open(kekFor(password, saltBytes, raw[1]), raw, KeyBackup.dataAad(userId, purpose));
+                } catch (GeneralSecurityException notV2) {
+                    if (raw.length % 16 != 0) throw notV2;  // cannot be v1 either
+                }
+            }
+        }
+        return pbDecrypt(cipher, salt, password);
+    }
+
+    /****************************** END OF KEY BACKUP (FORMAT V2) METHODS ******************************/
 
     /****************************** START OF ARGON2 METHODS ******************************/
 
@@ -1509,6 +1751,7 @@ public class StickProtocol {
         IdentityKeyUtil.useActiveIdentityKey(context);
         DatabaseFactory.getInstance(context).resetDatabase(context);
         Preferences.resetPreferences(context);
+        KEK_CACHE.clear();
     }
 
     /**

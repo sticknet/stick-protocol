@@ -141,8 +141,39 @@ public class Preferences {
      * Clears every preference the library owns. Keys are removed rather than overwritten: the timestamps are read
      * with getLong, and writing them back as ints made the next read throw ClassCastException after a reset.
      */
+    /** The account's key backup salt (base64) and Argon2id parameter set (server/KEY_BACKUP.md); absent until the
+     *  account writes format v2. The salt is public, it is stored in every v2 row on the server. */
+    private static final String BACKUP_SALT = "pref_key_backup_salt";
+    private static final String BACKUP_PARAMETER_SET = "pref_key_backup_parameter_set";
+    /** Set when a login returned a v1 row: the app should upgrade the account's ciphers in the background. */
+    private static final String BACKUP_UPGRADE_NEEDED = "pref_key_backup_upgrade_needed";
+
+    public static @Nullable String getBackupSalt(@NonNull Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context).getString(BACKUP_SALT, null);
+    }
+
+    public static int getBackupParameterSet(@NonNull Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context).getInt(BACKUP_PARAMETER_SET, 0);
+    }
+
+    public static void setBackup(@NonNull Context context, @NonNull String saltBase64, int parameterSet) {
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putString(BACKUP_SALT, saltBase64).putInt(BACKUP_PARAMETER_SET, parameterSet).apply();
+    }
+
+    public static boolean getBackupUpgradeNeeded(@NonNull Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context).getBoolean(BACKUP_UPGRADE_NEEDED, false);
+    }
+
+    public static void setBackupUpgradeNeeded(@NonNull Context context, boolean value) {
+        PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean(BACKUP_UPGRADE_NEEDED, value).apply();
+    }
+
     public static void resetPreferences(Context context) {
         PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .remove(BACKUP_SALT)
+                .remove(BACKUP_PARAMETER_SET)
+                .remove(BACKUP_UPGRADE_NEEDED)
                 .remove(NEXT_IDENTITY_KEY_ID)
                 .remove(NEXT_SIGNED_PRE_KEY_ID)
                 .remove(NEXT_PRE_KEY_ID)

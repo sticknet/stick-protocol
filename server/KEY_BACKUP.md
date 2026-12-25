@@ -125,6 +125,16 @@ document agree. The Android and iOS libraries check their implementations agains
 decrypt to its `plaintext`, the `tampered` variants must fail, and with the fixed salt and nonce the same bytes
 must come out.
 
+## Other data of the integrator
+
+The client libraries offer the same primitive for data the integrator protects with the account password (Sticknet's
+Vault secrets and notes): `encryptData(plaintext, purpose)` seals under the account's `kek` with
+`aad = "stick-data-v2|" + user_id + "|" + purpose`, where `purpose` is a short string the integrator chooses per kind
+of data (`"vault"`, `"note"`), and returns the same `cipher` and `salt` pair; the cipher is
+`0x02 ∥ parameter set ∥ nonce (12) ∥ ciphertext ∥ tag (16)` for a plaintext of any length. `decryptData` reads that
+and, for a cipher that is not v2, falls back to the version 1 primitive. The server stores these as opaque strings
+and takes no part in them; the key backup rows above are the only ones it classifies.
+
 ## What stays the same
 
 The login hash, `Argon2id(password, password_salt)` with the version 1 parameters, which the server double-hashes

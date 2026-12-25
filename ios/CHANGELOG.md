@@ -5,6 +5,35 @@
 Client-side part of the fixes that followed the external security audit (revision 1.2)
 of the Stick protocol.
 
+Key backup format v2 (server/KEY_BACKUP.md; audit X1 and X2, companion review R3 and R6).
+Every private key this library stores on the server is now sealed with AES-256-GCM under one
+key encryption key per account (Argon2id over the password and an account backup salt, then
+HKDF-SHA256), with the account, key type and key id bound as associated data, instead of one
+unauthenticated AES-CBC cipher per key under its own Argon2id run. Both formats are read.
+
+Added
+- `KeyBackup`: the format's primitives (derivation, seal, open, format detection, the
+  parameter-set choice), pure and checked against the shared test vectors in
+  `server/tests/key_backup_vectors.json`.
+- `upgradeKeyCiphers(bundle:password:progressEvent:)`: the full set of a login bundle
+  re-sealed in v2 under the account's one backup salt, for the server's `upgrade-key-ciphers`
+  endpoint; `needsBackupUpgrade()` says when a login returned a v1 row.
+- `unlock()`: derives and caches the account's key encryption key from the stored password,
+  so the first key operation of a session does not pay for Argon2id. The key lives in memory
+  only and is cleared by `resetDatabase()`.
+- `encryptData(_:purpose:)` / `decryptData(cipher:salt:purpose:)`: the same
+  primitive for other data of the integrator (Vault secrets), bound to the account and a
+  purpose; `decryptData` also reads data written with `pbEncrypt`.
+
+Changed
+- `reInitialize`, already staged and verified, decrypts every key in its own format and
+  records the account's backup salt and parameter set from its v2 rows.
+- `initialize`, `generatePreKeys`, `refreshSignedPreKey`, `refreshIdentityKey` and both
+  `reEncryptKeys` write v2 (`KeyBundleReencryption.reseal` is the generic bundle pass); a password change uses a fresh backup salt.
+- The Argon2id parameter set (64 MiB, 3 passes, 4 lanes, or 32 MiB, 4 passes on a device
+  where the first takes longer than 1.5 s) is chosen once per account and then read from the
+  account's rows. `pbEncrypt` and `pbDecrypt` (v1) stay for the integrator's data.
+
 Added
 - `StickProtocolDatabase`: opens the key database encrypted at rest (SQLCipher) with the
   first 32 bytes, the SQLite header, left in plaintext, which is what keeps iOS from

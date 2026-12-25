@@ -1,0 +1,110 @@
+{
+  "document": "KEY_BACKUP.md",
+  "note": "Inputs that an implementation draws at random (salts, nonces, IVs) are fixed here for reproducibility; an implementation checks that it decrypts these ciphers to plaintext and that, with the same fixed inputs, it produces the same bytes.",
+  "vectors": [
+    {
+      "name": "v2 identity key, parameter set 0x01",
+      "format": 2,
+      "password": "correct horse battery staple",
+      "user_id": "5a71cdda-77d0-40ab-b232-289888062562",
+      "key_type": "ik",
+      "key_id": 3,
+      "backup_salt": "AWwPXevBmr31hIiRZb+jy+AvB0wtu9JJwyBjJC3EkOE=",
+      "parameter_set": 1,
+      "argon2id": {
+        "memory_cost": 65536,
+        "time_cost": 3,
+        "parallelism": 4,
+        "hash_length": 32,
+        "version": 19
+      },
+      "master": "6X62A9Tg+UrH2Cpczqbtdn3r3ngoL46oWHQt7AYjxoI=",
+      "hkdf_info": "stick-kek-v2",
+      "kek": "d4j71EPcLDLy2xVhJ78BsdVBHhMwYQ9T6Vi6d3i9YCM=",
+      "aad": "stick-key-v2|5a71cdda-77d0-40ab-b232-289888062562|ik|3",
+      "nonce": "f0ngV2j9CjiA+FyQ",
+      "plaintext": "uuKBsUS35DUq8UjvUr3wfI95WuMUOiOw1JojLMG94+I=",
+      "cipher": "AgF/SeBXaP0KOID4XJBj9YkKktKuKBYA84KQcAR8sRTRer7s+Q9oMVc9cpHAjgD3A9HuVOA/Qr7WKbEvAko=",
+      "salt": "AWwPXevBmr31hIiRZb+jy+AvB0wtu9JJwyBjJC3EkOE=",
+      "tampered": {
+        "other_key_id_aad": "stick-key-v2|5a71cdda-77d0-40ab-b232-289888062562|ik|4",
+        "bit_flipped_cipher": "AgF/SeBXaP0KOID4XJBj9YkKktKuKBYA84KQcAR8sRTRer7s+Q9oMVc9cpHAjgD3A9HuVOA/Qr7WKbEvAks="
+      }
+    },
+    {
+      "name": "v2 prekey 7, parameter set 0x01, same account",
+      "format": 2,
+      "password": "correct horse battery staple",
+      "user_id": "5a71cdda-77d0-40ab-b232-289888062562",
+      "key_type": "pk",
+      "key_id": 7,
+      "backup_salt": "AWwPXevBmr31hIiRZb+jy+AvB0wtu9JJwyBjJC3EkOE=",
+      "parameter_set": 1,
+      "argon2id": {
+        "memory_cost": 65536,
+        "time_cost": 3,
+        "parallelism": 4,
+        "hash_length": 32,
+        "version": 19
+      },
+      "master": "6X62A9Tg+UrH2Cpczqbtdn3r3ngoL46oWHQt7AYjxoI=",
+      "hkdf_info": "stick-kek-v2",
+      "kek": "d4j71EPcLDLy2xVhJ78BsdVBHhMwYQ9T6Vi6d3i9YCM=",
+      "aad": "stick-key-v2|5a71cdda-77d0-40ab-b232-289888062562|pk|7",
+      "nonce": "aNbgU8gE+T+oebhN",
+      "plaintext": "WkYuKPK/hDCC73k6/URT6TLTHEEhFZhWqLENCZibl5c=",
+      "cipher": "AgFo1uBTyAT5P6h5uE2dla8AwEfaSqx7VUYfPwGt84qjqUbDsLCg6xAGl3jpCLqHr1IE9UX7szCPthySdRU=",
+      "salt": "AWwPXevBmr31hIiRZb+jy+AvB0wtu9JJwyBjJC3EkOE=",
+      "tampered": {
+        "other_key_id_aad": "stick-key-v2|5a71cdda-77d0-40ab-b232-289888062562|pk|8",
+        "bit_flipped_cipher": "AgFo1uBTyAT5P6h5uE2dla8AwEfaSqx7VUYfPwGt84qjqUbDsLCg6xAGl3jpCLqHr1IE9UX7szCPthySdRQ="
+      }
+    },
+    {
+      "name": "v2 signed prekey, parameter set 0x02",
+      "format": 2,
+      "password": "correct horse battery staple",
+      "user_id": "5a71cdda-77d0-40ab-b232-289888062562",
+      "key_type": "spk",
+      "key_id": 12,
+      "backup_salt": "Fy/qTVKX6/7D3XD/168FYKQU2J5ssGzRsiBolSnKqkw=",
+      "parameter_set": 2,
+      "argon2id": {
+        "memory_cost": 32768,
+        "time_cost": 4,
+        "parallelism": 4,
+        "hash_length": 32,
+        "version": 19
+      },
+      "master": "n3qPFMwaRGaQURZmgEjkv1yjC4laaJf3Mt868mZdQDs=",
+      "hkdf_info": "stick-kek-v2",
+      "kek": "rDp+GSV86SZSd/gkb0pDlDcLqHeJAppKwODxHysQhMg=",
+      "aad": "stick-key-v2|5a71cdda-77d0-40ab-b232-289888062562|spk|12",
+      "nonce": "p2X0dCzB4Mr4uTSR",
+      "plaintext": "uuKBsUS35DUq8UjvUr3wfI95WuMUOiOw1JojLMG94+I=",
+      "cipher": "AgKnZfR0LMHgyvi5NJH8FhohdXUrh2PJaCGuMtj6dQ0vyte6yeu318YB3Gp+tZP46VORjWpfW3vD47CBc9g=",
+      "salt": "Fy/qTVKX6/7D3XD/168FYKQU2J5ssGzRsiBolSnKqkw=",
+      "tampered": {
+        "other_key_id_aad": "stick-key-v2|5a71cdda-77d0-40ab-b232-289888062562|spk|13",
+        "bit_flipped_cipher": "AgKnZfR0LMHgyvi5NJH8FhohdXUrh2PJaCGuMtj6dQ0vyte6yeu318YB3Gp+tZP46VORjWpfW3vD47CBc9k="
+      }
+    },
+    {
+      "name": "v1 identity key",
+      "format": 1,
+      "password": "correct horse battery staple",
+      "argon2id": {
+        "memory_cost": 4096,
+        "time_cost": 3,
+        "parallelism": 2,
+        "hash_length": 32,
+        "version": 19
+      },
+      "key": "pKmHeeVCwY+td6XpSJmiqihwVTavaNzmM0D5ySXY4qw=",
+      "iv": "YXFR/xv905WV/wIIgrilCw==",
+      "plaintext": "uuKBsUS35DUq8UjvUr3wfI95WuMUOiOw1JojLMG94+I=",
+      "cipher": "YXFR/xv905WV/wIIgrilC182fIfjms+I5c4bkpGmPc88AkBMJK3FhLo5Ud6wom6PnPWZnqiv9PknPGvYmeHEFQ==",
+      "salt": "xcOSMZutEEMCkonyoJHQeJj8jyZo3uxuJdwtHCt+U4Q="
+    }
+  ]
+}

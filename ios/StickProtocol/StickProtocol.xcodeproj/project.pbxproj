@@ -100,6 +100,7 @@
 		A1C0DE0000000000000000C3 /* StickProtocolCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0000000000000000C1 /* StickProtocolCore.swift */; };
 		A1C0DE0000000000000000C4 /* StickProtocolCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0000000000000000C1 /* StickProtocolCore.swift */; };
 		A1C0DE0000000000000000C6 /* StickProtocolCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0000000000000000C5 /* StickProtocolCoreTests.swift */; };
+		A1C0DE0000000000000000D2 /* KeyBackupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0DE0000000000000000D1 /* KeyBackupTests.swift */; };
 		07101830260741D900CD0E47 /* StickProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 071017AE260741D900CD0E47 /* StickProtocol.swift */; };
 		07101831260741D900CD0E47 /* StickProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 071017AE260741D900CD0E47 /* StickProtocol.swift */; };
 		07101836260741D900CD0E47 /* EncryptionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 071017B1260741D900CD0E47 /* EncryptionManager.swift */; };
@@ -240,6 +241,7 @@
 		071017AD260741D900CD0E47 /* IdentityKeyStore.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = IdentityKeyStore.h; sourceTree = "<group>"; };
 		A1C0DE0000000000000000C1 /* StickProtocolCore.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = StickProtocolCore.swift; sourceTree = "<group>"; };
 		A1C0DE0000000000000000C5 /* StickProtocolCoreTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = StickProtocolCoreTests.swift; sourceTree = "<group>"; };
+		A1C0DE0000000000000000D1 /* KeyBackupTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = KeyBackupTests.swift; sourceTree = "<group>"; };
 		071017AE260741D900CD0E47 /* StickProtocol.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = StickProtocol.swift; sourceTree = "<group>"; };
 		071017B1260741D900CD0E47 /* EncryptionManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = EncryptionManager.swift; sourceTree = "<group>"; };
 		071017B3260741D900CD0E47 /* SessionBuilder.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = SessionBuilder.h; sourceTree = "<group>"; };
@@ -586,6 +588,7 @@
 			children = (
 				D518144B932385C253129161 /* StickProtocolDatabaseTests.swift */,
 				A1C0DE0000000000000000C5 /* StickProtocolCoreTests.swift */,
+				A1C0DE0000000000000000D1 /* KeyBackupTests.swift */,
 			);
 			name = StickProtocolDatabaseTests;
 			path = StickProtocolDatabaseTests;
@@ -1027,6 +1030,7 @@
 				883340DDA4C0EB2ADD2461E5 /* StickProtocolDatabaseTests.swift in Sources */,
 				A1C0DE0000000000000000C4 /* StickProtocolCore.swift in Sources */,
 				A1C0DE0000000000000000C6 /* StickProtocolCoreTests.swift in Sources */,
+				A1C0DE0000000000000000D2 /* KeyBackupTests.swift in Sources */,
 				37A215182EA5DA47F0BCBCE2 /* StickProtocolDatabase.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
