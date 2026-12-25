@@ -66,9 +66,13 @@ enum SPDefaultsKey {
     /// Set when a login returned a v1 row: the app should upgrade the account's ciphers in the background.
     static let backupUpgradeNeeded         = "stickProtocolBackupUpgradeNeeded"
 
+    /// An identity key rotation generated and uploaded but not yet accepted by the server; see refreshIdentityKey.
+    static let pendingIdentityKeyId        = "stickProtocolPendingIdentityKeyId"
+    static let pendingSignedPreKeyId       = "stickProtocolPendingSignedPreKeyId"
+
     static let all = [userId, localId, activeIdentityKeyId, activeIdentityKeyTimestamp,
                       activeSignedPreKeyId, activeSignedPreKeyTimestamp, passwordItemAccessibility,
-                      backupSalt, backupParameterSet, backupUpgradeNeeded]
+                      backupSalt, backupParameterSet, backupUpgradeNeeded, pendingIdentityKeyId, pendingSignedPreKeyId]
 }
 
 // MARK: - Value coercion for dictionaries that crossed a bridge

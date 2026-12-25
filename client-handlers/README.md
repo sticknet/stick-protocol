@@ -45,9 +45,9 @@ documents, instead of failing later on an undefined value. A result of the nativ
 | `fetch-sk/` | POST | `canDecrypt` | `stickId`, `memberId`, `isInvitation` | `partyExists`, `senderKey` (`key`, `identityKeyId`, and for the owner `id`, `step`) |
 | `upload-pre-keys/` | POST | `refillPreKeys` | `preKeys`, `nextPreKeyId` | — |
 | `get-active-stick-id/` | POST | `getActiveStickId` | `partyId` | `stickId`, `step`; 404 when the caller has no session for the party (see below) |
-| `fetch-standard-sks/` | POST | `fetchStandardSenderKey`, `checkStandardSessionKeys` | `stickId`, `keysToFetch`, `groupId` | `senderKeys` (by one-time id); since server 1.4.0 `identityKeyIds` (by one-time id, null when the uploader did not say), passed to `initStandardGroupSession` |
+| `fetch-standard-sks/` | POST | `fetchStandardSenderKey`, `checkStandardSessionKeys` | `stickId`, `keysToFetch`, `groupId` | `senderKeys` (by one-time id; null for a key nobody uploaded, an empty string for one already handed out, both skipped); since server 1.4.0 `identityKeyIds` (by one-time id, null when the uploader did not say), passed to `initStandardGroupSession` |
 | `upload-standard-sks/` | POST | `checkStandardSessionKeys` | `stickId`, `keysToUpload`: per one-time id the sealed key, or `{ key, identityKeyPublic }` with the recipient's identity public key from the session record when the native library offers `getRemoteIdentityKey` (server 1.4.0 resolves it to the key id) | — |
-| `update-active-spk/`, `update-active-ik/` | POST | `refreshSignedPreKey`, `refreshIdentityKey` | the key the native library returns; since 1.4.0 the identity key carries `signedPreKey`, the signed prekey it signed, and the server activates both at once | — |
+| `update-active-spk/`, `update-active-ik/` | POST | `refreshSignedPreKey`, `refreshIdentityKey` | the key the native library returns; since 1.4.0 the identity key carries `signedPreKey`, the signed prekey it signed, and the server activates both at once; the handlers then call the library's `commitIdentityKeyRotation`, so the device activates the pair only after the server did | — |
 
 Every bundle fetch for a sticky session carries the session's `stickId`, so the server can authorise it by
 session membership: members of a Party who are neither connected nor in a common group with the caller are still

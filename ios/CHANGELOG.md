@@ -12,9 +12,11 @@ Changed
   identity key (`StorageManager.boundIdentityKeyId`),
   so nothing global changes and a rotation or another decryption running at the same time is unaffected. The
   active identity key used to be swapped for the duration of the call; `swapIdentityKey` is gone.
-- `refreshIdentityKey` also generates the signed prekey the new identity key signs and returns it under
-  `signedPreKey`, so the server activates both in one transaction and a bundle never pairs the new identity key
-  with a signed prekey signed by the old one.
+- `refreshIdentityKey` prepares the new identity key and the signed prekey it signs without activating them
+  and returns both (the signed prekey under `signedPreKey`); the server activates them in one transaction, and
+  `commitIdentityKeyRotation()` activates them on the device afterwards. A failed upload leaves the device on its
+  current keys, and the next call prepares a fresh pair; before, the new key went active locally first and a
+  failed upload left the device one key ahead of the server.
 
 Added
 - `remoteIdentityKey(oneTimeId:)` (and `SessionCipher.remoteIdentityKey` underneath): the identity public key the pairwise session with `oneTimeId` was built

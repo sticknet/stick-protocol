@@ -58,6 +58,26 @@ public class IdentityKeyUtil {
         return new IdentityKeyPair(new IdentityKey(keyPair.getPublicKey()), keyPair.getPrivateKey());
     }
 
+    /**
+     * Generates a new identity key and stores it without making it active: the next id is taken, so a later key
+     * cannot collide with it. Used by a rotation, which activates the key only once the server accepted it.
+     */
+    public static @NonNull IdentityKeyRecord generateInactiveIdentityKey(@NonNull Context context) {
+        migrateLegacyPreferences(context);
+        ECKeyPair keyPair = Curve.generateKeyPair();
+        int identityKeyId = Preferences.getNextIdentityKeyId(context);
+        IdentityKeyRecord record = new IdentityKeyRecord(identityKeyId, System.currentTimeMillis(), keyPair);
+        DatabaseFactory.getIdentityKeyDatabase(context).insertIdentityKey(identityKeyId, record);
+        Preferences.setNextIdentityKeyId(context, identityKeyId + 1);
+        return record;
+    }
+
+    /** Makes the stored identity key {@code record} the active one. */
+    public static void activate(@NonNull Context context, @NonNull IdentityKeyRecord record) {
+        Preferences.setActiveIdentityKeyId(context, record.getId());
+        Preferences.setActiveIdentityKeyTimestamp(context, record.getTimestamp());
+    }
+
     /** Generates a new identity key, stores it in the database and makes it the active one. */
     public static void generateIdentityKeys(@NonNull Context context) {
         // Settle the pre-1.3.0 copy first: a rotation that runs before the first read must not retire a key the

@@ -27,6 +27,7 @@ import com.stiiick.stickprotocol.recipient.LiveRecipientCache;
 import com.stiiick.stickprotocol.store.MySenderKeyStore;
 import com.stiiick.stickprotocol.store.MySessionStore;
 import com.stiiick.stickprotocol.store.MyProtocolStore;
+import com.stiiick.stickprotocol.store.MyPreKeyStore;
 import com.stiiick.stickprotocol.util.Base64;
 import com.stiiick.stickprotocol.util.IdentityKeyUtil;
 import com.stiiick.stickprotocol.util.PreKeyUtil;
@@ -1037,16 +1038,15 @@ public class StickProtocol {
     /****************************** START OF USER KEYS METHODS ******************************/
 
     /**
-     * This method is used to refresh the identity key creating a new identity key and setting it as
-     * active.
-     *
-     * Since 1.4.0 the new identity key comes with a new signed prekey signed by it, under `signedPreKey` (the
-     * shape {@link #refreshSignedPreKey} returns), and the server activates both in one transaction. A rotation
-     * in two requests left a window in which a bundle paired the new identity key with a signed prekey signed by
-     * the old one, which a client checking the signature refuses.
+     * Prepares an identity key rotation: a new identity key and a new signed prekey signed by it, both stored but
+     * not yet active. The caller uploads the result to the server, which activates both in one transaction (server
+     * library 1.4.0), and then calls {@link #commitIdentityKeyRotation()} to activate them here. Nothing on the
+     * device changes until then: a failed upload leaves the active keys as they were, the server never learns of
+     * the new ones, and the next call discards them and prepares fresh ones. Before 1.4.0 the new key went active
+     * locally first, so a failed upload left the device one key ahead of the server.
      *
      * @param identityKeyAge - lifetime of an identity key in millis (ex.: TimeUnit.DAYS.toMillis(7))
-     * @return identity key as a JSONObject containing the following:
+     * @return null when the active key is young enough, else a JSONObject containing the following:
      * * id - int, id of the identity key
      * * public - String, public part of the key
      * * cipher - String, private part encrypted
@@ -1056,35 +1056,77 @@ public class StickProtocol {
      */
     public JSONObject refreshIdentityKey(long identityKeyAge) throws Exception {
         long activeDuration = System.currentTimeMillis() - Preferences.getActiveIdentityKeyTimestamp(context);
-        if (activeDuration > identityKeyAge) {
-            SignalProtocolStore store = new MyProtocolStore(context);
-            IdentityKeyUtil.generateIdentityKeys(context);
-            IdentityKeyPair identityKey = store.getIdentityKeyPair();
-            SignedPreKeyRecord signedPreKey = PreKeyUtil.generateSignedPreKey(context, identityKey, true);
-
-            String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
-            HashMap<String, String> serviceMap = new HashMap();
-            serviceMap.put("service", passwordKey);
-            String password = keychain.getGenericPassword(userId, serviceMap);
-            JSONObject identityKeyJson = new JSONObject();
-            identityKeyJson.put("id", Preferences.getActiveIdentityKeyId(context));
-            identityKeyJson.put("public", Base64.encodeBytes(identityKey.getPublicKey().serialize()));
-            HashMap<String, String> signedCipherMap = sealPrivateKey(identityKey.getPrivateKey().serialize(), "ik", Preferences.getActiveIdentityKeyId(context), password, userId);
-            identityKeyJson.put("cipher", signedCipherMap.get("cipher"));
-            identityKeyJson.put("salt", signedCipherMap.get("salt"));
-            identityKeyJson.put("timestamp", Long.toString(Preferences.getActiveIdentityKeyTimestamp(context)));
-            JSONObject signedPreKeyJson = new JSONObject();
-            signedPreKeyJson.put("id", signedPreKey.getId());
-            signedPreKeyJson.put("public", Base64.encodeBytes(signedPreKey.getKeyPair().getPublicKey().serialize()));
-            signedPreKeyJson.put("signature", Base64.encodeBytes(signedPreKey.getSignature()));
-            HashMap<String, String> spkCipherMap = sealPrivateKey(signedPreKey.getKeyPair().getPrivateKey().serialize(), "spk", signedPreKey.getId(), password, userId);
-            signedPreKeyJson.put("cipher", spkCipherMap.get("cipher"));
-            signedPreKeyJson.put("salt", spkCipherMap.get("salt"));
-            signedPreKeyJson.put("timestamp", Long.toString(signedPreKey.getTimestamp()));
-            identityKeyJson.put("signedPreKey", signedPreKeyJson);
-            return identityKeyJson;
+        if (activeDuration <= identityKeyAge) return null;
+        discardPendingRotation();
+        String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
+        String password = storedPassword(userId);
+        if (password == null) {
+            Log.e(TAG, "refreshIdentityKey: no stored password");
+            return null;
         }
-        return null;
+        IdentityKeyRecord identityRecord = IdentityKeyUtil.generateInactiveIdentityKey(context);
+        ECKeyPair identityPair = identityRecord.getKeyPair();
+        IdentityKeyPair identityKey = new IdentityKeyPair(new IdentityKey(identityPair.getPublicKey()), identityPair.getPrivateKey());
+        SignedPreKeyRecord signedPreKey = PreKeyUtil.generateSignedPreKey(context, identityKey, false);
+        Preferences.setPendingRotation(context, identityRecord.getId(), signedPreKey.getId());
+
+        JSONObject identityKeyJson = new JSONObject();
+        identityKeyJson.put("id", identityRecord.getId());
+        identityKeyJson.put("public", Base64.encodeBytes(identityKey.getPublicKey().serialize()));
+        HashMap<String, String> identityCipherMap = sealPrivateKey(identityKey.getPrivateKey().serialize(), "ik", identityRecord.getId(), password, userId);
+        identityKeyJson.put("cipher", identityCipherMap.get("cipher"));
+        identityKeyJson.put("salt", identityCipherMap.get("salt"));
+        identityKeyJson.put("timestamp", Long.toString(identityRecord.getTimestamp()));
+        JSONObject signedPreKeyJson = new JSONObject();
+        signedPreKeyJson.put("id", signedPreKey.getId());
+        signedPreKeyJson.put("public", Base64.encodeBytes(signedPreKey.getKeyPair().getPublicKey().serialize()));
+        signedPreKeyJson.put("signature", Base64.encodeBytes(signedPreKey.getSignature()));
+        HashMap<String, String> spkCipherMap = sealPrivateKey(signedPreKey.getKeyPair().getPrivateKey().serialize(), "spk", signedPreKey.getId(), password, userId);
+        signedPreKeyJson.put("cipher", spkCipherMap.get("cipher"));
+        signedPreKeyJson.put("salt", spkCipherMap.get("salt"));
+        signedPreKeyJson.put("timestamp", Long.toString(signedPreKey.getTimestamp()));
+        identityKeyJson.put("signedPreKey", signedPreKeyJson);
+        return identityKeyJson;
+    }
+
+    /**
+     * Activates the identity key and signed prekey the last {@link #refreshIdentityKey} prepared, once the server
+     * accepted them. Returns false when no rotation is pending or its keys are gone.
+     */
+    public boolean commitIdentityKeyRotation() {
+        int identityKeyId = Preferences.getPendingIdentityKeyId(context);
+        int signedPreKeyId = Preferences.getPendingSignedPreKeyId(context);
+        if (identityKeyId < 0 || signedPreKeyId < 0) return false;
+        IdentityKeyRecord identityRecord = DatabaseFactory.getIdentityKeyDatabase(context).getIdentityKey(identityKeyId);
+        SignedPreKeyRecord signedPreKey;
+        try {
+            signedPreKey = new MyPreKeyStore(context).loadSignedPreKey(signedPreKeyId);
+        } catch (InvalidKeyIdException e) {
+            signedPreKey = null;
+        }
+        if (identityRecord == null || signedPreKey == null) {
+            Log.e(TAG, "commitIdentityKeyRotation: pending keys are gone");
+            Preferences.clearPendingRotation(context);
+            return false;
+        }
+        IdentityKeyUtil.activate(context, identityRecord);
+        Preferences.setActiveSignedPreKeyId(context, signedPreKeyId);
+        Preferences.setActiveSignedPreKeyTimestamp(context, signedPreKey.getTimestamp());
+        Preferences.clearPendingRotation(context);
+        return true;
+    }
+
+    /** Removes the keys of a rotation the server never accepted, so the next attempt starts fresh. */
+    private void discardPendingRotation() {
+        int identityKeyId = Preferences.getPendingIdentityKeyId(context);
+        int signedPreKeyId = Preferences.getPendingSignedPreKeyId(context);
+        if (identityKeyId >= 0 && identityKeyId != Preferences.getActiveIdentityKeyId(context)) {
+            DatabaseFactory.getIdentityKeyDatabase(context).removeIdentityKey(identityKeyId);
+        }
+        if (signedPreKeyId >= 0 && signedPreKeyId != Preferences.getActiveSignedPreKeyId(context)) {
+            new MyPreKeyStore(context).removeSignedPreKey(signedPreKeyId);
+        }
+        Preferences.clearPendingRotation(context);
     }
 
     /**

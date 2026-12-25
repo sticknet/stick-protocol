@@ -42,6 +42,7 @@ function fakeProtocol(overrides: Partial<Record<string, any>> = {}) {
         ratchetChain: async () => { log.push('ratchetChain'); },
         refreshSignedPreKey: async () => null,
         refreshIdentityKey: async () => null,
+        commitIdentityKeyRotation: async () => { log.push('commitIdentityKeyRotation'); return true; },
         initStandardGroupSession: async () => { log.push('initStandardGroupSession'); },
         ...overrides,
     };
@@ -320,9 +321,17 @@ test('a fetched standard sender key is opened with the identity key the server n
     opened.length = 0;
     await handlers(older, protocol).fetchStandardSenderKey('g1', 'g1', 'otid-b');
     assert.deepEqual(opened, [['otid-b', 'g1', 'kb', null]]);
-    // A malformed id is a typed error, not a wrong key.
-    const bad = fakeAxios({ '/api/fetch-standard-sks/': () => ({ senderKeys: { 'otid-b': 'kb' }, identityKeyIds: { 'otid-b': 'four' } }) });
-    await assert.rejects(handlers(bad, protocol).fetchStandardSenderKey('g1', 'g1', 'otid-b'), StickProtocolHandlersError);
+    // A present map that is malformed, lacks the key asked for, or names a non-integer is a typed error, not a
+    // silent fall back to the active key, which would fail to open a one-time key for good.
+    for (const identityKeyIds of ['four', { 'otid-b': 'four' }, { 'otid-b': 4.5 }, { 'otid-b': -1 }, {}]) {
+        const bad = fakeAxios({ '/api/fetch-standard-sks/': () => ({ senderKeys: { 'otid-b': 'kb' }, identityKeyIds }) });
+        await assert.rejects(handlers(bad, protocol).fetchStandardSenderKey('g1', 'g1', 'otid-b'), StickProtocolHandlersError, JSON.stringify(identityKeyIds));
+    }
+    // A key the server already handed out comes back as an empty string: nothing to install, nothing malformed.
+    const consumed = fakeAxios({ '/api/fetch-standard-sks/': () => ({ senderKeys: { 'otid-b': '' }, identityKeyIds: { 'otid-b': 4 } }) });
+    opened.length = 0;
+    await handlers(consumed, protocol).fetchStandardSenderKey('g1', 'g1', 'otid-b');
+    assert.deepEqual(opened, []);
 });
 
 test('a chain the server holds but the device could not re-establish is replaced by the next chain for every member', async () => {
@@ -352,4 +361,10 @@ test('refreshIdentityKey posts whatever the native library returns, signed preke
     const axios = fakeAxios({ '/api/update-active-ik/': () => ({}) });
     await handlers(axios, protocol).refreshIdentityKey();
     assert.deepEqual(axios.calls[0].body, rotation);
+    assert.deepEqual(protocol.log, ['commitIdentityKeyRotation'], 'activated locally only after the server accepted');
+    // A refused upload leaves the device on its current keys: nothing is committed.
+    const refusing = fakeAxios({ '/api/update-active-ik/': () => new Error('409') });
+    const untouched = fakeProtocol({ refreshIdentityKey: async () => rotation });
+    await assert.rejects(handlers(refusing, untouched).refreshIdentityKey());
+    assert.deepEqual(untouched.log, []);
 });

@@ -169,8 +169,32 @@ public class Preferences {
         PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean(BACKUP_UPGRADE_NEEDED, value).apply();
     }
 
+    /** An identity key rotation generated and uploaded but not yet accepted by the server; see StickProtocol.refreshIdentityKey. */
+    private static final String PENDING_IDENTITY_KEY_ID = "pref_pending_identity_key_id";
+    private static final String PENDING_SIGNED_PRE_KEY_ID = "pref_pending_signed_pre_key_id";
+
+    public static int getPendingIdentityKeyId(@NonNull Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context).getInt(PENDING_IDENTITY_KEY_ID, -1);
+    }
+
+    public static int getPendingSignedPreKeyId(@NonNull Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context).getInt(PENDING_SIGNED_PRE_KEY_ID, -1);
+    }
+
+    public static void setPendingRotation(@NonNull Context context, int identityKeyId, int signedPreKeyId) {
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putInt(PENDING_IDENTITY_KEY_ID, identityKeyId).putInt(PENDING_SIGNED_PRE_KEY_ID, signedPreKeyId).apply();
+    }
+
+    public static void clearPendingRotation(@NonNull Context context) {
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .remove(PENDING_IDENTITY_KEY_ID).remove(PENDING_SIGNED_PRE_KEY_ID).apply();
+    }
+
     public static void resetPreferences(Context context) {
         PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .remove(PENDING_IDENTITY_KEY_ID)
+                .remove(PENDING_SIGNED_PRE_KEY_ID)
                 .remove(BACKUP_SALT)
                 .remove(BACKUP_PARAMETER_SET)
                 .remove(BACKUP_UPGRADE_NEEDED)

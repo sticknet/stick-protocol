@@ -16,7 +16,17 @@ Added
   keys for every member are uploaded, as the server does when a chain expires. Before, the device was left unable
   to encrypt on a chain the server kept reporting.
 - `refreshIdentityKey` posts the signed prekey the native library now returns with a new identity key, which the
-  server activates together with it.
+  server activates together with it, and then calls the library's `commitIdentityKeyRotation` so the device
+  activates the pair only once the server has. A refused upload leaves the device on its current keys. The
+  `StickProtocol` type requires `commitIdentityKeyRotation`.
+
+Changed
+- A standard sender key the server already handed out (it blanks the stored key on the first fetch and returns an
+  empty string afterwards) is skipped like a missing one instead of being reported as a malformed answer, which
+  aborted the rest of `checkStandardSessionKeys` on a repeated fetch.
+- `identityKeyIds` present in a fetch answer must be an object naming every key fetched with null or a
+  non-negative integer; anything else is a typed error rather than a silent fall back to the active identity key,
+  which would fail to open a one-time key for good. The field may still be absent (a server before 1.4.0).
 
 ## 1.3.0
 

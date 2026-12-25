@@ -32,6 +32,8 @@ export type StickProtocol = {
     ratchetChain: (userId: string, stickId: string, steps: number) => Promise<void>;
     refreshSignedPreKey: () => Promise<any>;
     refreshIdentityKey: () => Promise<any>;
+    /** Activates the identity key and signed prekey the last `refreshIdentityKey` prepared, after the server accepted them. */
+    commitIdentityKeyRotation: () => Promise<boolean | void>;
     initStandardGroupSession: (oneTimeId: string, stickId: string, senderKey: string, identityKeyId?: number | null) => Promise<void>;
     /** The identity public key (base64) of the other side of the pairwise session with `oneTimeId`, or null when there is none. */
     getRemoteIdentityKey?: (oneTimeId: string) => Promise<string | null>;
@@ -84,8 +86,27 @@ export class StickProtocolHandlersError extends Error {
  */
 function identityKeyIdOf(data: any, oneTimeId: string): number | null {
     const ids = data.identityKeyIds;
-    if (!isObject(ids) || ids[oneTimeId] == null) return null;
-    return expectNumber('fetch-standard-sks', ids[oneTimeId], `identityKeyIds.${oneTimeId}`);
+    if (ids === undefined) return null; // a server before library 1.4.0: the key opens with the active identity key
+    // Present, so the server is current: the map must be an object naming every key asked for, with null or a key id.
+    const map = expectObject('fetch-standard-sks', ids, 'identityKeyIds');
+    if (!(oneTimeId in map)) throw new StickProtocolHandlersError('fetch-standard-sks', `identityKeyIds.${oneTimeId}`, 'an entry for every key fetched');
+    const id = map[oneTimeId];
+    if (id === null) return null;
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) {
+        throw new StickProtocolHandlersError('fetch-standard-sks', `identityKeyIds.${oneTimeId}`, 'null or a non-negative integer key id');
+    }
+    return id;
+}
+
+/**
+ * A fetched standard sender key, or null when there is none to install: the server answers null for a key nobody
+ * uploaded and an empty string for one it already handed out (it blanks the stored key on the first fetch), so a
+ * repeated fetch after a lost response must not be read as a malformed answer.
+ */
+function fetchedStandardKey(senderKeys: Record<string, any>, oneTimeId: string): string | null {
+    const value = senderKeys[oneTimeId];
+    if (value == null || value === '') return null;
+    return expectString('fetch-standard-sks', value, `senderKeys.${oneTimeId}`);
 }
 
 function isObject(value: unknown): value is Record<string, any> {
@@ -455,8 +476,8 @@ export default class StickProtocolHandlers {
         const data = expectObject('fetch-standard-sks', response.data, 'response');
         const senderKeys = expectObject('fetch-standard-sks', data.senderKeys, 'senderKeys');
 
-        if (senderKeys[oneTimeId] != null) {
-            const senderKey = expectString('fetch-standard-sks', senderKeys[oneTimeId], `senderKeys.${oneTimeId}`);
+        const senderKey = fetchedStandardKey(senderKeys, oneTimeId);
+        if (senderKey !== null) {
             await this.StickProtocol.initStandardGroupSession(oneTimeId, stickId, senderKey, identityKeyIdOf(data, oneTimeId));
         }
     }
@@ -499,8 +520,8 @@ export default class StickProtocolHandlers {
             const senderKeys = expectObject('fetch-standard-sks', data.senderKeys, 'senderKeys');
 
             for (const keyToFetch of keysToFetch) {
-                if (senderKeys[keyToFetch] != null) {
-                    const senderKey = expectString('fetch-standard-sks', senderKeys[keyToFetch], `senderKeys.${keyToFetch}`);
+                const senderKey = fetchedStandardKey(senderKeys, keyToFetch);
+                if (senderKey !== null) {
                     await this.StickProtocol.initStandardGroupSession(keyToFetch, stickId, senderKey, identityKeyIdOf(data, keyToFetch));
                 }
             }
@@ -530,10 +551,16 @@ export default class StickProtocolHandlers {
         }
     }
 
+    /**
+     * Rotates the identity key when it is old enough. The native library prepares the new identity key and the
+     * signed prekey it signed without activating them; the server activates both in one transaction, and only then
+     * are they activated here (`commitIdentityKeyRotation`). A failed upload leaves the device on its current keys.
+     */
     async refreshIdentityKey() {
         const result = await this.StickProtocol.refreshIdentityKey();
         if (result) {
             await this.post('/api/update-active-ik/', result);
+            await this.StickProtocol.commitIdentityKeyRotation();
         }
     }
 

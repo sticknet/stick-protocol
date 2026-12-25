@@ -13,6 +13,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.stiiick.stickprotocol.util.Base64;
+import com.stiiick.stickprotocol.util.IdentityKeyUtil;
 import com.stiiick.stickprotocol.util.Preferences;
 
 import org.json.JSONObject;
@@ -123,9 +124,22 @@ public class IdentityKeyBindingTest {
         Peer peer = new Peer();
         String sealed = peer.seal(registration, "chain key material");
 
-        // The account rotates: a new identity key with the signed prekey it signed, returned together.
+        // The account rotates: a new identity key with the signed prekey it signed, returned together, but nothing
+        // is active until the server accepted the upload and the rotation is committed.
+        int firstSpkId = Preferences.getActiveSignedPreKeyId(context);
         JSONObject rotation = stickProtocol.refreshIdentityKey(0);
         assertNotNull(rotation);
+        assertEquals("still the old identity key until the server accepts", firstId, Preferences.getActiveIdentityKeyId(context));
+        assertEquals(firstSpkId, Preferences.getActiveSignedPreKeyId(context));
+        assertNotEquals(firstId, rotation.getInt("id"));
+        // A second attempt before any commit (the upload failed) discards the first pair and prepares a fresh one.
+        JSONObject retry = stickProtocol.refreshIdentityKey(0);
+        assertNotNull(retry);
+        assertNotEquals(rotation.getInt("id"), retry.getInt("id"));
+        assertNull("the discarded key is gone", IdentityKeyUtil.getIdentityKeyPair(context, rotation.getInt("id")));
+        rotation = retry;
+        assertTrue(stickProtocol.commitIdentityKeyRotation());
+        assertFalse("a commit is one-shot", stickProtocol.commitIdentityKeyRotation());
         int secondId = Preferences.getActiveIdentityKeyId(context);
         assertNotEquals(firstId, secondId);
         assertEquals(secondId, rotation.getInt("id"));
@@ -158,6 +172,7 @@ public class IdentityKeyBindingTest {
         String distribution = Base64.encodeBytes(new GroupSessionBuilder(peer).create(name).serialize());
         String sealed = peer.seal(registration, distribution);
         stickProtocol.refreshIdentityKey(0);
+        assertTrue(stickProtocol.commitIdentityKeyRotation());
 
         // Without the id the active key is tried and the key does not open: no group session.
         stickProtocol.initStandardGroupSession(PEER, "group-1", sealed);
