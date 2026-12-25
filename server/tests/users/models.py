@@ -14,6 +14,7 @@ class User(AbstractUser):
     finished_registration = models.BooleanField(default=False)
     blocked = models.ManyToManyField('self', symmetrical=False, blank=True, related_name='blocked_by')
     connections = models.ManyToManyField('self', blank=True)
+    groups = models.ManyToManyField('groups.Group', blank=True)  # replaces the auth groups, as the integrator does
 
     def get_connections_ids(self):
         return list(self.connections.values_list('id', flat=True))

@@ -484,16 +484,23 @@ class StickProtocol():
         if group not in user.groups.all():
             return {'authorized': False}
         sender_keys = {}
+        identity_key_ids = {}
         for id in keys_to_fetch:
             sender_key = DecryptionSenderKey.objects.filter(stick_id=stick_id, of_one_time_id=id,
-                                                           for_one_time_id=user.one_time_id).first()
+                                                           for_one_time_id=user.one_time_id).select_related('identity_key').first()
             key = None
+            identity_key_id = None
             if sender_key:
                 key = sender_key.key
+                identity_key_id = sender_key.identity_key.key_id if sender_key.identity_key_id else None
                 sender_key.key = ''
-                sender_key.save()
+                sender_key.save(update_fields=['key'])
             sender_keys[id] = key
-        return {'authorized': True, 'sender_keys': sender_keys}
+            identity_key_ids[id] = identity_key_id
+        # `sender_keys` keeps its shape (one-time id to the key string, or None) for the clients that read only it.
+        # `identity_key_ids` names, per one-time id, the recipient's identity key the sender encrypted to, when the
+        # uploader said so (1.4.0); None for keys uploaded without it, which the recipient opens with its active key.
+        return {'authorized': True, 'sender_keys': sender_keys, 'identity_key_ids': identity_key_ids}
 
     def get_stick_id(self, data, user):
         groups_ids = data['groups_ids']
@@ -673,13 +680,31 @@ class StickProtocol():
 
     def process_standard_sender_keys(self, data, user):
         """
-        This method is used to upload the SenderKeys of a standard session.
+        Uploads the sender keys of a standard session: `stick_id` and `keys_to_upload`, an object keyed by the
+        recipient's one-time id.
+
+        Each value is either the encrypted sender key as a string (every client before 1.4.0), or an object
+        `{'key': ..., 'for_user': <recipient user id>, 'identity_key_id': <int>}` naming the recipient's identity
+        key the pairwise session was built against, the same id the sticky-session upload for that member carries.
+        A recipient that has rotated its identity key since the sender fetched its bundle needs that id to open the
+        message with the right private key; `get_standard_sender_keys` returns it. The link is to the recipient's
+        own IdentityKey row, so `IdentityKey.DoesNotExist` is raised, and nothing stored, when the id is not one of
+        the recipient's keys. No PreKey is linked: the standard and the sticky sender key of one member share a
+        pairwise session and therefore the PreKey, and the sticky key holds its one-to-one link.
         """
         stick_id = data['stick_id']
         keys_to_upload = data['keys_to_upload']
+        rows = []
         for one_time_id, sender_key in keys_to_upload.items():
-            DecryptionSenderKey.objects.create(key=sender_key, stick_id=stick_id, of_user=user,
-                                               for_one_time_id=one_time_id, of_one_time_id=user.one_time_id)
+            if isinstance(sender_key, dict):
+                identity_key = IdentityKey.objects.get(key_id=sender_key['identity_key_id'], user__id=sender_key['for_user'])
+                rows.append((one_time_id, sender_key['key'], identity_key))
+            else:
+                rows.append((one_time_id, sender_key, None))
+        with transaction.atomic():
+            for one_time_id, key, identity_key in rows:
+                DecryptionSenderKey.objects.create(key=key, stick_id=stick_id, of_user=user, identity_key=identity_key,
+                                                   for_one_time_id=one_time_id, of_one_time_id=user.one_time_id)
 
     def update_active_spk(self, data, user):
         """
@@ -691,13 +716,37 @@ class StickProtocol():
         as it is (a retry that arrives after a newer key was installed does not reinstate the old one). A repeated
         key_id with a different public key raises `KeyIdConflict`.
         """
-        self._rotate(SignedPreKey, user, data, ('public', 'signature', 'cipher', 'salt', 'timestamp'))
+        check_key_material(data)
+        with transaction.atomic():
+            self._lock_user(user)
+            self._rotate(SignedPreKey, user, data, self.SIGNED_PRE_KEY_FIELDS)
+
+    IDENTITY_KEY_FIELDS = ('public', 'cipher', 'salt', 'timestamp')
+    SIGNED_PRE_KEY_FIELDS = ('public', 'signature', 'cipher', 'salt', 'timestamp')
 
     def update_active_ik(self, data, user):
         """
         Makes the uploaded identity key the user's active one; same guarantees as `update_active_spk`.
+
+        Since 1.4.0 the upload may embed `signed_pre_key`, a signed prekey in the shape `update_active_spk` takes,
+        signed by the new identity key. Both are activated in one transaction under the user's row lock, so there is
+        never a moment where the active signed prekey is signed by a retired identity key, which a rotation in two
+        requests allowed (a bundle fetched between them paired the new identity key with a signed prekey it had not
+        signed, and a client checking the signature refused the bundle). A `KeyIdConflict` or bad key material on
+        either key rolls the whole upload back. A retried upload is a no-op as a whole; an identity key already
+        superseded by a later rotation leaves its embedded signed prekey alone too, since activating it would pair
+        the newer identity key with a signed prekey it did not sign. The server does not verify the signature (it
+        has no XEdDSA implementation); the clients do, against the identity key in the bundle.
         """
-        self._rotate(IdentityKey, user, data, ('public', 'cipher', 'salt', 'timestamp'))
+        signed_pre_key = data.get('signed_pre_key')
+        check_key_material(data)
+        if signed_pre_key is not None:
+            check_key_material(signed_pre_key)
+        with transaction.atomic():
+            self._lock_user(user)
+            outcome = self._rotate(IdentityKey, user, data, self.IDENTITY_KEY_FIELDS)
+            if signed_pre_key is not None and outcome != 'superseded':
+                self._rotate(SignedPreKey, user, signed_pre_key, self.SIGNED_PRE_KEY_FIELDS)
 
     @staticmethod
     def _lock_user(user, refresh=()):
@@ -713,23 +762,28 @@ class StickProtocol():
 
     @staticmethod
     def _rotate(model, user, data, fields):
+        """
+        Activates one key under the caller's transaction and user lock. Returns `'created'`, `'reactivated'`
+        (the same key was known but inactive, with no later rotation), `'active'` (a retry of the key in place) or
+        `'superseded'` (a retry that arrived after a later rotation; nothing changes).
+        """
         values = {field: data[field] for field in fields}
-        check_key_material(data)
-        with transaction.atomic():
-            StickProtocol._lock_user(user)
-            existing = model.objects.filter(user=user, key_id=data['id']).order_by('-id').first()
-            if existing:
-                if existing.public != data['public']:
-                    raise KeyIdConflict('%s %s of user %s already exists with another public key'
-                                        % (model.__name__, data['id'], user.pk))
-                if existing.active or model.objects.filter(user=user, active=True, id__gt=existing.id).exists():
-                    return  # a retry: already in place, or superseded by a later rotation
-                model.objects.filter(user=user, active=True).update(active=False)
-                existing.active = True
-                existing.save(update_fields=['active'])
-            else:
-                model.objects.filter(user=user, active=True).update(active=False)
-                model.objects.create(user=user, key_id=data['id'], active=True, **values)
+        existing = model.objects.filter(user=user, key_id=data['id']).order_by('-id').first()
+        if existing:
+            if existing.public != data['public']:
+                raise KeyIdConflict('%s %s of user %s already exists with another public key'
+                                    % (model.__name__, data['id'], user.pk))
+            if existing.active:
+                return 'active'
+            if model.objects.filter(user=user, active=True, id__gt=existing.id).exists():
+                return 'superseded'
+            model.objects.filter(user=user, active=True).update(active=False)
+            existing.active = True
+            existing.save(update_fields=['active'])
+            return 'reactivated'
+        model.objects.filter(user=user, active=True).update(active=False)
+        model.objects.create(user=user, key_id=data['id'], active=True, **values)
+        return 'created'
 
     @staticmethod
     def active_identity_key(user):
