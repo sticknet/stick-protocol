@@ -87,6 +87,29 @@ class TestIdentityKeyRotationWithSignedPreKey(TestCase):
         self.assertFalse(SignedPreKey.objects.filter(user=self.user, key_id=4).exists(),
                          'a signed prekey signed by a retired identity key is never stored')
 
+    def test_a_signed_prekey_kept_across_the_rotation_is_re_signed_and_made_active(self):
+        # The client keeps signed prekey 1 (same id, same key pair) and re-signs it with identity key 2.
+        self.protocol.update_active_spk(signed_pre_key(2), self.user)  # 2 is active, 1 retired
+        resigned = dict(signed_pre_key(1, public=PUBLIC), signature=b64(bytes([7]) * 64), cipher=v1_cipher(99), salt=salt(99), timestamp='99')
+        self.protocol.update_active_ik(identity_key(2, signed_pre_key=resigned), self.user)
+        self.assertEqual((active(IdentityKey, self.user), active(SignedPreKey, self.user)), ([2], [1]))
+        row = SignedPreKey.objects.get(user=self.user, key_id=1)
+        self.assertEqual((row.signature, row.cipher, row.salt, row.timestamp), (b64(bytes([7]) * 64), v1_cipher(99), salt(99), '99'))
+        self.assertEqual(SignedPreKey.objects.filter(user=self.user).count(), 2, 'no new row for a kept key pair')
+        # A retry of that upload changes nothing further; a different key pair under the kept id is still a conflict.
+        self.protocol.update_active_ik(identity_key(2, signed_pre_key=resigned), self.user)
+        self.assertEqual(active(SignedPreKey, self.user), [1])
+        with self.assertRaises(KeyIdConflict):
+            self.protocol.update_active_ik(identity_key(3, public=PUBLIC_3, signed_pre_key=signed_pre_key(1, public=PUBLIC_3)), self.user)
+        self.assertEqual((active(IdentityKey, self.user), active(SignedPreKey, self.user)), ([2], [1]))
+
+    def test_a_re_signed_prekey_in_a_retry_of_the_active_identity_key_follows_the_retry_rules(self):
+        self.protocol.update_active_ik(identity_key(2, signed_pre_key=signed_pre_key(2)), self.user)
+        self.protocol.update_active_spk(signed_pre_key(3), self.user)  # the client moved on to 3
+        # A late duplicate of the rotation request must not pull 2 back, even though identity key 2 is still active.
+        self.protocol.update_active_ik(identity_key(2, signed_pre_key=signed_pre_key(2)), self.user)
+        self.assertEqual(active(SignedPreKey, self.user), [3])
+
     def test_the_standalone_signed_prekey_rotation_keeps_its_guarantees(self):
         self.protocol.update_active_spk(signed_pre_key(2), self.user)
         self.assertEqual(active(SignedPreKey, self.user), [2])
@@ -139,6 +162,19 @@ class TestStandardSenderKeysNameTheIdentityKey(TestCase):
         self.assertEqual(self.fetch('alice-otid', 'nobody'), {'authorized': True, 'sender_keys': {'alice-otid': '', 'nobody': None},
                                                               'identity_key_ids': {'alice-otid': 1, 'nobody': None}})
 
+    def test_the_identity_key_may_be_named_by_its_public_part(self):
+        # The sender's session record holds the recipient's identity public key, not its id.
+        IdentityKey.objects.filter(user=self.bob, key_id=1).update(public=PUBLIC_3)
+        self.upload({'bob-otid': {'key': 'sealed', 'for_user': self.bob.id, 'identity_key_public': PUBLIC_3}})
+        self.assertEqual(self.fetch('alice-otid')['identity_key_ids'], {'alice-otid': 1})
+        DecryptionSenderKey.objects.all().delete()
+        # Both given: they must name the same key.
+        with self.assertRaises(IdentityKey.DoesNotExist):
+            self.upload({'bob-otid': {'key': 'sealed', 'for_user': self.bob.id, 'identity_key_id': 2, 'identity_key_public': PUBLIC_3}})
+        with self.assertRaises(IdentityKey.DoesNotExist):
+            self.upload({'bob-otid': {'key': 'sealed', 'for_user': self.bob.id, 'identity_key_public': b64(bytes([0x05]) + bytes([9]) * 32)}})
+        self.assertFalse(DecryptionSenderKey.objects.exists())
+
     def test_an_identity_key_the_recipient_does_not_hold_is_refused_and_nothing_is_stored(self):
         for bad in ({'key': 'k', 'for_user': self.bob.id, 'identity_key_id': 9},
                     {'key': 'k', 'for_user': 'no-such-user', 'identity_key_id': 1}):
@@ -149,6 +185,8 @@ class TestStandardSenderKeysNameTheIdentityKey(TestCase):
     def test_an_object_without_its_fields_is_an_error_not_a_bare_row(self):
         with self.assertRaises(KeyError):
             self.upload({'bob-otid': {'key': 'k'}})
+        with self.assertRaises(KeyError):
+            self.upload({'bob-otid': {'key': 'k', 'for_user': self.bob.id}})
         self.assertFalse(DecryptionSenderKey.objects.filter(of_user=self.alice).exists())
 
     def test_a_non_member_is_not_authorized_to_fetch(self):

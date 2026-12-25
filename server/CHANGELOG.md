@@ -29,12 +29,15 @@ Added
 - `update_active_ik` accepts an embedded `signed_pre_key` (the shape `update_active_spk` takes) signed by the
   new identity key, and activates both in one transaction under the user's row lock. A rotation in two requests
   left a window in which a bundle paired the new identity key with a signed prekey it had not signed. A conflict
-  or bad key material on either key rolls both back; a retry is a no-op as a whole; a retry of an identity key a
-  later rotation superseded leaves its signed prekey alone. The bare upload is unchanged. Closes the server side
-  of the audit's identity-key swap race (companion review R13, R14; todo T5).
+  or bad key material on either key rolls both back, and after success the active signed prekey is the embedded
+  one with the embedded signature: a signed prekey the client keeps across the rotation (same id, same key pair)
+  is re-signed in place. A retry is a no-op as a whole; a retry of an identity key a later rotation superseded
+  leaves its signed prekey alone. The bare upload is unchanged. Closes the server side of the audit's
+  identity-key swap race (companion review R13, R14; todo T5).
 - `process_standard_sender_keys` accepts, per recipient one-time id, either the sender key string as before or
   `{'key', 'for_user', 'identity_key_id'}` naming the recipient's identity key the pairwise session was built
-  against; the row links that `IdentityKey` (the column existed for sticky keys). `get_standard_sender_keys`
+  against, or `identity_key_public` in place of the id (what a session record holds); the row links that
+  `IdentityKey` (the column existed for sticky keys). `get_standard_sender_keys`
   returns `identity_key_ids` next to the unchanged `sender_keys`, None where the upload did not say. A recipient
   that rotated its identity key between the sender's bundle fetch and the fetch of this key can then open it with
   the right private key instead of its active one. No PreKey link on standard keys: the sticky key of the same

@@ -686,18 +686,28 @@ class StickProtocol():
         Each value is either the encrypted sender key as a string (every client before 1.4.0), or an object
         `{'key': ..., 'for_user': <recipient user id>, 'identity_key_id': <int>}` naming the recipient's identity
         key the pairwise session was built against, the same id the sticky-session upload for that member carries.
-        A recipient that has rotated its identity key since the sender fetched its bundle needs that id to open the
-        message with the right private key; `get_standard_sender_keys` returns it. The link is to the recipient's
-        own IdentityKey row, so `IdentityKey.DoesNotExist` is raised, and nothing stored, when the id is not one of
-        the recipient's keys. No PreKey is linked: the standard and the sticky sender key of one member share a
-        pairwise session and therefore the PreKey, and the sticky key holds its one-to-one link.
+        The key may instead be named by its public part, `'identity_key_public': <base64>`, which is what the
+        sender's session record holds for a session built some time ago (the sticky flow processes a fresh bundle
+        before every upload, the standard flow reuses the session it has). A recipient that has rotated its
+        identity key since the sender built the session needs the id to open the message with the right private
+        key; `get_standard_sender_keys` returns it. The link is to the recipient's own IdentityKey row, so
+        `IdentityKey.DoesNotExist` is raised, and nothing stored, when the id or public key is not one of the
+        recipient's. No PreKey is linked: the standard and the sticky sender key of one member share a pairwise
+        session and therefore the PreKey, and the sticky key holds its one-to-one link.
         """
         stick_id = data['stick_id']
         keys_to_upload = data['keys_to_upload']
         rows = []
         for one_time_id, sender_key in keys_to_upload.items():
             if isinstance(sender_key, dict):
-                identity_key = IdentityKey.objects.get(key_id=sender_key['identity_key_id'], user__id=sender_key['for_user'])
+                lookup = {'user__id': sender_key['for_user']}
+                if 'identity_key_id' in sender_key:
+                    lookup['key_id'] = sender_key['identity_key_id']
+                if 'identity_key_public' in sender_key:
+                    lookup['public'] = sender_key['identity_key_public']
+                if len(lookup) == 1:
+                    raise KeyError('identity_key_id or identity_key_public')
+                identity_key = IdentityKey.objects.get(**lookup)
                 rows.append((one_time_id, sender_key['key'], identity_key))
             else:
                 rows.append((one_time_id, sender_key, None))
@@ -733,10 +743,18 @@ class StickProtocol():
         never a moment where the active signed prekey is signed by a retired identity key, which a rotation in two
         requests allowed (a bundle fetched between them paired the new identity key with a signed prekey it had not
         signed, and a client checking the signature refused the bundle). A `KeyIdConflict` or bad key material on
-        either key rolls the whole upload back. A retried upload is a no-op as a whole; an identity key already
-        superseded by a later rotation leaves its embedded signed prekey alone too, since activating it would pair
-        the newer identity key with a signed prekey it did not sign. The server does not verify the signature (it
-        has no XEdDSA implementation); the clients do, against the identity key in the bundle.
+        either key rolls the whole upload back, and after a successful upload the active signed prekey is the
+        embedded one, with the embedded signature.
+
+        When the identity key is new (or re-activated), the embedded signed prekey becomes active whatever its
+        history: a fresh key is created; a key the server already holds under that id with the same public part is
+        re-signed, that is, its signature, cipher, salt and timestamp are replaced with the embedded ones, which is
+        how a client keeps its signed prekey pair across an identity key rotation; a different public part under a
+        known id is a `KeyIdConflict`. When the identity key upload is a retry of the key already active, the
+        signed prekey follows the ordinary retry rules of `update_active_spk`. When the identity key was superseded
+        by a later rotation, the embedded signed prekey is left alone, since activating it would pair the newer
+        identity key with a signed prekey it did not sign. The server does not verify the signature (it has no
+        XEdDSA implementation); the clients do, against the identity key in the bundle.
         """
         signed_pre_key = data.get('signed_pre_key')
         check_key_material(data)
@@ -745,8 +763,11 @@ class StickProtocol():
         with transaction.atomic():
             self._lock_user(user)
             outcome = self._rotate(IdentityKey, user, data, self.IDENTITY_KEY_FIELDS)
-            if signed_pre_key is not None and outcome != 'superseded':
-                self._rotate(SignedPreKey, user, signed_pre_key, self.SIGNED_PRE_KEY_FIELDS)
+            if signed_pre_key is not None:
+                if outcome in ('created', 'reactivated'):
+                    self._rotate(SignedPreKey, user, signed_pre_key, self.SIGNED_PRE_KEY_FIELDS, resign=True)
+                elif outcome == 'active':
+                    self._rotate(SignedPreKey, user, signed_pre_key, self.SIGNED_PRE_KEY_FIELDS)
 
     @staticmethod
     def _lock_user(user, refresh=()):
@@ -761,11 +782,13 @@ class StickProtocol():
                 setattr(user, name, value)
 
     @staticmethod
-    def _rotate(model, user, data, fields):
+    def _rotate(model, user, data, fields, resign=False):
         """
         Activates one key under the caller's transaction and user lock. Returns `'created'`, `'reactivated'`
         (the same key was known but inactive, with no later rotation), `'active'` (a retry of the key in place) or
-        `'superseded'` (a retry that arrived after a later rotation; nothing changes).
+        `'superseded'` (a retry that arrived after a later rotation; nothing changes). With `resign`, a key known
+        under that id with the same public part takes the uploaded signature, cipher, salt and timestamp and
+        becomes active whatever its history (`'resigned'`); only an identity key rotation asks for that.
         """
         values = {field: data[field] for field in fields}
         existing = model.objects.filter(user=user, key_id=data['id']).order_by('-id').first()
@@ -773,6 +796,13 @@ class StickProtocol():
             if existing.public != data['public']:
                 raise KeyIdConflict('%s %s of user %s already exists with another public key'
                                     % (model.__name__, data['id'], user.pk))
+            if resign:
+                model.objects.filter(user=user, active=True).exclude(pk=existing.pk).update(active=False)
+                for field, value in values.items():
+                    setattr(existing, field, value)
+                existing.active = True
+                existing.save(update_fields=list(values) + ['active'])
+                return 'resigned'
             if existing.active:
                 return 'active'
             if model.objects.filter(user=user, active=True, id__gt=existing.id).exists():
