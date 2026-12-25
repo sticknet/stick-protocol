@@ -50,6 +50,19 @@ class TestChainedRotation(TestCase):
         self.assertEqual(list(IdentityKey.objects.filter(user=self.user).values_list('key_id', 'active')), [(1, True)])
         self.assertFalse(IdentityKey.objects.filter(user=self.user, key_id=2).exists())
 
+    def test_ids_are_compared_as_key_ids_and_the_signature_must_be_64_bytes(self):
+        # A self-link does not slip through on a type difference, and a malformed signature is refused.
+        for bad in (dict(identity_key(2, public=PUBLIC_2), id='2', prev_key_id=2, signature=sig(2)),
+                    dict(identity_key(2, public=PUBLIC_2), prev_key_id='1', signature='not base64'),
+                    dict(identity_key(2, public=PUBLIC_2), prev_key_id=1, signature=b64(bytes(63))),
+                    dict(identity_key(2, public=PUBLIC_2), prev_key_id=True, signature=sig(2))):
+            with self.assertRaises(InvalidIdentityKeyChain, msg=repr(bad)):
+                self.protocol.update_active_ik(bad, self.user)
+        self.assertFalse(IdentityKey.objects.filter(user=self.user, key_id=2).exists())
+        # A decimal string for the predecessor is the same id.
+        self.protocol.update_active_ik(dict(identity_key(2, public=PUBLIC_2), prev_key_id='1', signature=sig(2)), self.user)
+        self.assertEqual(IdentityKey.objects.get(user=self.user, key_id=2).prev_key_id, 1)
+
     def test_a_retry_keeps_the_stored_chain_fields(self):
         self.rotate(2, PUBLIC_2, prev=1)
         self.protocol.update_active_ik(identity_key(2, public=PUBLIC_2), self.user)  # a retry without the chain fields
@@ -100,7 +113,10 @@ class TestChainsInBundlesAndFetch(TestCase):
         # A receiver that met key 2 inside a prekey message asks for the chain up to it.
         self.assertEqual(self.protocol.fetch_identity_key_chain({'user_id': self.user.id, 'key_id': 2})['chain'],
                          [self.entry(1, PUBLIC, None), self.entry(2, PUBLIC_2, 1)])
+        self.assertEqual([e['id'] for e in self.protocol.fetch_identity_key_chain({'user_id': self.user.id, 'key_id': '2'})['chain']], [1, 2],
+                         'a query-string id is the same key')
         self.assertEqual(self.protocol.fetch_identity_key_chain({'user_id': self.user.id, 'key_id': 9})['chain'], [])
+        self.assertEqual(self.protocol.fetch_identity_key_chain({'user_id': self.user.id, 'key_id': 'x'})['chain'], [])
         self.assertEqual(self.protocol.fetch_identity_key_chain({'user_id': 'nobody'}), {'exists': False})
 
     def test_a_fork_from_two_devices_is_followed_along_the_active_keys_predecessors(self):

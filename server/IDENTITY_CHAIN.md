@@ -29,10 +29,14 @@ The previous identity key signs, with XEdDSA as `Curve.calculateSignature` does,
 "stick-ik-rotation|" + new key id in decimal + "|" + new public key in base64 + "|" + timestamp
 ```
 
-where the public key is the 33-byte serialised key as uploaded (`public`) and `timestamp` is the upload's
-`timestamp` string, unchanged. A peer verifies with the previous key's public part, `Curve.verifySignature`. The
-server stores the signature and does not verify it: it has no XEdDSA implementation, and a server that could forge
-the chain is exactly what the chain protects against.
+where the public key is the base64 string uploaded as `public` (the 33-byte serialised key, standard base64, no
+line breaks) and `timestamp` is the decimal digits of the key's unix-millisecond timestamp, exactly the characters
+the server stores and returns in `timestamp` (a client that uploads the timestamp as a JSON number signs its
+decimal digits; nothing else, no sign, no exponent, no leading zeros). The id is in decimal too. A peer rebuilds
+the message from the chain entry it received and verifies with the previous entry's public part,
+`Curve.verifySignature`. The server stores the signature and does not verify it: it has no XEdDSA implementation,
+and a server that could forge the chain is exactly what the chain protects against. It does check the shape: 64
+bytes of base64.
 
 ## Upload
 
@@ -55,7 +59,11 @@ does not hold, or a loop, ends the walk there; neither occurs through `update_ac
   hold. The integrating server decides who may ask, as for bundles.
 
 A user whose active key was rotated by an older client has a chain of one key, that key: for peers it is a new
-root. The next chained rotation continues from it.
+root. The next chained rotation continues from it. During the transition, while one device of an account runs the
+new app and another the old one, a rotation by the old device therefore shows at peers as an identity change
+without a chain; this is why the clients ship with `identity_mode` `warn`, and why `enforce` waits until the
+release has reached most users. The server does not refuse such a rotation: an older device that could no longer
+rotate would keep its key indefinitely, and the warning is the lesser cost.
 
 ## Identity mode
 

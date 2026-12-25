@@ -118,7 +118,8 @@ class InvalidSenderKeyUpload(ValueError):
 class InvalidIdentityKeyChain(ValueError):
     """
     Raised by `update_active_ik` when the upload chains the new key wrongly: only one of `prev_key_id` and
-    `signature` given, `prev_key_id` naming a key the user does not hold, or the key itself. Nothing is written.
+    `signature` given, a signature that is not 64 bytes of base64, `prev_key_id` naming a key the user does not
+    hold, or the key itself. Nothing is written.
     The integrating server should answer with a bad-request status.
     """
 
@@ -287,6 +288,11 @@ class StickProtocol():
         key_id = data.get('key_id')
         if key_id is None:
             key_id = active.key_id if active else None
+        else:
+            try:
+                key_id = key_id_of(key_id)  # a query-string id arrives as text
+            except ValueError:
+                key_id = None
         return {'user_id': user.id, 'active_id': active.key_id if active else None,
                 'chain': self.identity_key_chain(user, key_id) if key_id is not None else []}
 
@@ -871,20 +877,36 @@ class StickProtocol():
         check_key_material(data)
         if signed_pre_key is not None:
             check_key_material(signed_pre_key)
-        chain = {'prev_key_id': data.get('prev_key_id'), 'signature': data.get('signature')}
-        if (chain['prev_key_id'] is None) != (chain['signature'] is None):
-            raise InvalidIdentityKeyChain('prev_key_id and signature go together')
+        chain = self._chain_fields(data)
         with transaction.atomic():
             self._lock_user(user)
-            if chain['prev_key_id'] is not None:
-                if chain['prev_key_id'] == data['id'] or not IdentityKey.objects.filter(user=user, key_id=chain['prev_key_id']).exists():
-                    raise InvalidIdentityKeyChain('prev_key_id %r is not another identity key of user %s' % (chain['prev_key_id'], user.pk))
+            if chain['prev_key_id'] is not None and not IdentityKey.objects.filter(user=user, key_id=chain['prev_key_id']).exists():
+                raise InvalidIdentityKeyChain('prev_key_id %r is not an identity key of user %s' % (chain['prev_key_id'], user.pk))
             outcome = self._rotate(IdentityKey, user, data, self.IDENTITY_KEY_FIELDS, extra=chain)
             if signed_pre_key is not None:
                 if outcome in ('created', 'reactivated'):
                     self._rotate(SignedPreKey, user, signed_pre_key, self.SIGNED_PRE_KEY_FIELDS, resign=True)
                 elif outcome == 'active':
                     self._rotate(SignedPreKey, user, signed_pre_key, self.SIGNED_PRE_KEY_FIELDS)
+
+    @staticmethod
+    def _chain_fields(data):
+        """The chain columns of an identity key upload, `{'prev_key_id': int | None, 'signature': str | None}`."""
+        prev_key_id, signature = data.get('prev_key_id'), data.get('signature')
+        if (prev_key_id is None) != (signature is None):
+            raise InvalidIdentityKeyChain('prev_key_id and signature go together')
+        if prev_key_id is None:
+            return {'prev_key_id': None, 'signature': None}
+        try:
+            prev_key_id, key_id = key_id_of(prev_key_id), key_id_of(data['id'])
+        except (KeyError, ValueError):
+            raise InvalidIdentityKeyChain('prev_key_id and id must be key ids')
+        if prev_key_id == key_id:
+            raise InvalidIdentityKeyChain('a key cannot be its own predecessor')
+        raw = _b64(signature)
+        if raw is None or len(raw) != 64:
+            raise InvalidIdentityKeyChain('signature must be base64 of 64 bytes')
+        return {'prev_key_id': prev_key_id, 'signature': signature}
 
     @staticmethod
     def _lock_user(user, refresh=()):
