@@ -278,7 +278,9 @@ public class StickProtocol {
      * @param progressEvent - (optional) A ProgressEvent interface can be implemented to provide progress
      *                        feedback to the user while the keys are being decrypted and the sessions
      *                        re-established.
-     * @return whether every key was decrypted, checked and stored. False means the login failed; nothing was kept.
+     * @return whether every key was decrypted, checked and stored. False means the login failed: a refused bundle
+     *         (wrong password, malformed, altered) leaves the device exactly as it was; a storage failure after the
+     *         checks resets the device, so it never holds a partial account.
      */
     public boolean reInitialize(JSONObject bundle, String password, String userId, ProgressEvent progressEvent) {
         List<RestoredKey> identityKeys = new ArrayList<>();
@@ -326,9 +328,9 @@ public class StickProtocol {
             return false;
         }
 
-        // Phase 2: publish the account and store the keys. A failure here is a storage failure; when there was no
-        // account before, the device is reset so a failed login does not look like a logged-in one.
-        boolean hadAccount = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", null) != null;
+        // Phase 2: publish the account and store the keys. A failure here is a storage failure, and the device is
+        // reset: a half-written set of keys, or old rows beside a partial new set, is worse than no account, and
+        // the caller treats false as a failed login either way.
         try {
             PreferenceManager.getDefaultSharedPreferences(context).edit().putString("userId", userId).apply();
             HashMap<String, String> serviceMap = new HashMap();
@@ -362,8 +364,8 @@ public class StickProtocol {
             if (backup.saltBase64 != null) Preferences.setBackup(context, backup.saltBase64, backup.parameterSet);
             Preferences.setBackupUpgradeNeeded(context, backup.anyV1);
         } catch (Exception e) {
-            Log.e(TAG, "reInitialize: keys not stored", e);
-            if (!hadAccount) resetDatabase();
+            Log.e(TAG, "reInitialize: keys not stored; device reset", e);
+            resetDatabase();
             return false;
         }
 

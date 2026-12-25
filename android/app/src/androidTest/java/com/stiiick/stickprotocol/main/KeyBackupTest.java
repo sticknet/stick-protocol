@@ -238,6 +238,21 @@ public class KeyBackupTest {
                 new JSONArray().put(v1Entry(pk, 1, password, false, false)));
         assertFalse(stickProtocol.reInitialize(good, "wrong password", userId, null));
         assertTrue(stickProtocol.reInitialize(good, password, userId, null));
+        // A refused bundle leaves an existing account exactly as it was.
+        assertFalse(stickProtocol.reInitialize(bundle, password, userId, null));
+        assertEquals(1, DatabaseFactory.getIdentityKeyDatabase(context).getAllIdentityKeys().size());
+        assertEquals(userId, android.preference.PreferenceManager.getDefaultSharedPreferences(context).getString("userId", null));
+        // A malformed public key on a row is a refusal too, not a row without one.
+        JSONObject damaged = bundle(
+                new JSONArray().put(v1Entry(ik, 1, password, true, false)),
+                new JSONArray().put(v1Entry(spk, 1, password, true, true)),
+                new JSONArray().put(v1Entry(pk, 1, password, false, false).put("public", "not base64!")));
+        assertFalse(stickProtocol.reInitialize(damaged, password, userId, null));
+        try {
+            stickProtocol.reEncryptKeys(damaged, password, "new", null);
+            fail("re-encrypted a row whose public key is malformed");
+        } catch (Exception expected) {
+        }
     }
 
     @Test

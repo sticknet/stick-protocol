@@ -207,6 +207,13 @@ final class StickProtocolCoreTests: XCTestCase {
         XCTAssertThrowsError(try reencryptV1(bundle: bundle, currentPassword: "pw", newPassword: "new", keyMatches: { _, _ in false }, progress: nil))
         XCTAssertNoThrow(try reencryptV1(bundle: bundle, currentPassword: "pw", newPassword: "new", keyMatches: { _, _ in true }, progress: nil))
 
+        // A `public` that is present but not a 33-byte base64 key is a damaged row: refused, not skipped.
+        for badPublic: Any in ["not base64!", randomData(32).base64EncodedString(), 7] {
+            var damaged = entryWithPublic; damaged["public"] = badPublic
+            XCTAssertThrowsError(try reencryptV1(bundle: ["preKeys": [damaged], "signedPreKeys": [], "identityKeys": []], currentPassword: "pw", newPassword: "new", keyMatches: { _, _ in true }, progress: nil), "accepted public \(badPublic)")
+        }
+        var absent = entryWithPublic; absent.removeValue(forKey: "public")
+        XCTAssertNoThrow(try reencryptV1(bundle: ["preKeys": [absent], "signedPreKeys": [], "identityKeys": []], currentPassword: "pw", newPassword: "new", keyMatches: { _, _ in false }, progress: nil), "a missing public key stays optional")
         // A key that is not a 32-byte scalar is refused whatever the check says.
         let shortKey = try PasswordCrypto.encrypt(randomData(16), password: "pw")
         let shortBundle: [String: Any] = ["preKeys": [["id": 2, "cipher": shortKey.cipher, "salt": shortKey.salt]], "signedPreKeys": [], "identityKeys": []]

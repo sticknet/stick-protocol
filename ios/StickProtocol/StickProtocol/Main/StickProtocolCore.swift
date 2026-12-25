@@ -455,7 +455,12 @@ enum KeyBundleReencryption {
                 guard plaintext.count == KeyLimits.privateKeyLength else {
                     throw SPError.cryptoFailure("bundle.\(group) \(id): recovered key has unexpected length")
                 }
-                if let keyMatches = keyMatches, let publicKey = spBase64(entry["public"]) {
+                if let keyMatches = keyMatches, let rawPublic = entry["public"], !(rawPublic is NSNull) {
+                    // A `public` the server sent must decode and match; a malformed one is a damaged row, not a
+                    // row without a public key, and must not be carried into the new format unchecked.
+                    guard let publicKey = spBase64(rawPublic), publicKey.count == KeyLimits.publicKeyLength else {
+                        throw SPError.malformedInput("bundle.\(group) \(id): public key is not a 33-byte base64 key")
+                    }
                     guard keyMatches(plaintext, publicKey) else {
                         throw SPError.cryptoFailure("bundle.\(group) \(id): recovered key does not belong to its public key")
                     }

@@ -326,8 +326,9 @@ public class SP {
      * @param progressEvent - an optional callback function to provide progress
      *                        feedback to the user while the keys are being decrypted and the sessions
      *                        re-established.
-     * @return whether every key in the bundle was decrypted and stored. False means the bundle was not in the
-     *         expected shape or a key did not decrypt with this password; the app should treat the login as failed.
+     * @return whether every key in the bundle was decrypted and stored. False means the login failed: a refused
+     *         bundle (wrong password, malformed, altered) leaves the device exactly as it was; a storage failure
+     *         after the checks resets the device, so it never holds a partial account.
      *         A sticky session that cannot be re-established is logged and skipped, not reported here: it is
      *         re-fetched when it is next needed.
      */
@@ -371,9 +372,9 @@ public class SP {
         count = identityKeys.count + signedPreKeys.count + preKeys.count
         progressEvent?(["progress": count, "total": totalKeys])
 
-        // Phase 2: publish the account and store the keys. A failure here is a storage failure; the account state
-        // is removed again when there was none before, so a failed login does not look like a logged-in device.
-        let hadAccount = defaults.string(forKey: SPDefaultsKey.userId) != nil
+        // Phase 2: publish the account and store the keys. A failure here is a storage failure, and the device is
+        // reset: a half-written set of keys, or old rows beside a partial new set, is worse than no account, and
+        // the caller treats false as a failed login either way.
         defaults.set(userId, forKey: SPDefaultsKey.userId)
         do {
             guard storePassword(password, for: userId) else { throw SPError.storage("password not stored") }
@@ -418,8 +419,8 @@ public class SP {
             }
             defaults.set(backup.anyV1, forKey: SPDefaultsKey.backupUpgradeNeeded)
         } catch {
-            spLog("reInitialize failed: \(error)")
-            if !hadAccount { resetDatabase() }
+            spLog("reInitialize failed, device reset: \(error)")
+            resetDatabase()
             return false
         }
 
