@@ -44,12 +44,6 @@ public class IdentityKeyUtil {
     static final String LEGACY_PUBLIC_KEY_PREF  = "pref_identity_public";
     static final String LEGACY_PRIVATE_KEY_PREF = "pref_identity_private";
 
-    /**
-     * Id of the identity key temporarily in use while a sticky key encrypted to an older identity key is being
-     * decrypted, or null. Kept in memory on purpose: the swap is only meaningful within one call, and persisting
-     * it meant a crash mid-swap left the app encrypting new sessions with an old key after the next launch.
-     */
-    private static volatile Integer inUseKeyId;
 
     public static boolean hasIdentityKey(@NonNull Context context) {
         return currentRecord(context) != null;
@@ -76,24 +70,18 @@ public class IdentityKeyUtil {
         Preferences.setNextIdentityKeyId(context, identityKeyId + 1);
         Preferences.setActiveIdentityKeyId(context, identityKeyId);
         Preferences.setActiveIdentityKeyTimestamp(context, now);
-        useActiveIdentityKey(context);
     }
 
     /**
-     * Makes the identity key {@code keyId} the one returned by {@link #getIdentityKeyPair(Context)} until
-     * {@link #useActiveIdentityKey(Context)} is called. Used while decrypting a sticky key that was encrypted to an
-     * older identity key of this account. Returns false when no such key is stored.
+     * The identity key pair stored under {@code keyId}, or null when the account holds no such key. Used to bind a
+     * protocol store to the identity key a message was encrypted to, without touching which key is active.
      */
-    public static boolean useIdentityKey(@NonNull Context context, int keyId) {
-        if (DatabaseFactory.getIdentityKeyDatabase(context).getIdentityKey(keyId) == null) {
-            return false;
-        }
-        inUseKeyId = keyId;
-        return true;
-    }
-
-    public static void useActiveIdentityKey(@NonNull Context context) {
-        inUseKeyId = null;
+    public static @Nullable IdentityKeyPair getIdentityKeyPair(@NonNull Context context, int keyId) {
+        migrateLegacyPreferences(context);
+        IdentityKeyRecord record = DatabaseFactory.getIdentityKeyDatabase(context).getIdentityKey(keyId);
+        if (record == null) return null;
+        ECKeyPair keyPair = record.getKeyPair();
+        return new IdentityKeyPair(new IdentityKey(keyPair.getPublicKey()), keyPair.getPrivateKey());
     }
 
     private static @NonNull IdentityKeyRecord requireRecord(@NonNull Context context) {
@@ -104,8 +92,7 @@ public class IdentityKeyUtil {
 
     private static @Nullable IdentityKeyRecord currentRecord(@NonNull Context context) {
         migrateLegacyPreferences(context);
-        Integer inUse = inUseKeyId;
-        int keyId = inUse != null ? inUse : Preferences.getActiveIdentityKeyId(context);
+        int keyId = Preferences.getActiveIdentityKeyId(context);
         if (keyId < 0) return null;
         return DatabaseFactory.getIdentityKeyDatabase(context).getIdentityKey(keyId);
     }

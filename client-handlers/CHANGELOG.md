@@ -1,5 +1,23 @@
 # Changelog (client handlers)
 
+## 1.4.0
+
+Client handlers for server library 1.4.0 and the native libraries' identity-key changes (companion review R13,
+R14; todo T5).
+
+Added
+- Standard-session sender keys are uploaded with the recipient's identity public key the pairwise session was
+  built against (`keysToUpload[oneTimeId] = { key, identityKeyPublic }`) when the native library exposes
+  `getRemoteIdentityKey`; the server resolves it to the recipient's identity key id. The bare key is still sent
+  when the library does not. The fetch side reads the server's `identityKeyIds` and passes the id to
+  `initStandardGroupSession`, so a key sealed before the recipient rotated still opens.
+- `getStickId` starts the next chain when the server holds this device's sender key for a chain the device has no
+  local session for (its PreKey was pruned, or it did not decrypt at login): the next chain id is used and sender
+  keys for every member are uploaded, as the server does when a chain expires. Before, the device was left unable
+  to encrypt on a chain the server kept reporting.
+- `refreshIdentityKey` posts the signed prekey the native library now returns with a new identity key, which the
+  server activates together with it.
+
 ## 1.3.0
 
 Client-handler part of the fixes that followed the external security audit (revision 1.2) of the

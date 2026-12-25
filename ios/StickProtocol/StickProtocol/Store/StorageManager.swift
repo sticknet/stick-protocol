@@ -10,6 +10,11 @@ open class StorageManager: NSObject {
     public let userId: String
     public let accessGroup: String
     open weak var delegate: StorageManagerDelegate?
+    /// When set, the identity key this store serves instead of the active one: what a pairwise decryption of a
+    /// message encrypted to an older identity key of this account needs. Nothing global changes, so a rotation or
+    /// another decryption running at the same time is unaffected; before 1.4.0 the active key was swapped for the
+    /// duration of the call.
+    public var boundIdentityKeyId: UInt32?
 
     public init(userId: String, accessGroup: String, databaseConnection: YapDatabaseConnection, delegate: StorageManagerDelegate?) {
         self.databaseConnection = databaseConnection
@@ -305,6 +310,11 @@ extension StorageManager: SignalStore {
 
     //MARK: IdentityKeyStore
     public func getIdentityKeyPair() -> IdentityKeyPair {
+        if let bound = boundIdentityKeyId {
+            // The caller checked the key exists; the Signal store protocol leaves no way to report otherwise.
+            if let pair = loadIdentityKey(withId: bound) { return pair }
+            preconditionFailure("identity key \(bound) is not stored")
+        }
         if let result = self.identity() {
             return result.identityKeyPair
         }

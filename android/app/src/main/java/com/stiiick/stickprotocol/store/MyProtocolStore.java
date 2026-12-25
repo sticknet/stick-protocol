@@ -35,9 +35,14 @@ public class MyProtocolStore implements SignalProtocolStore {
     private final SessionStore      sessionStore;
 
     public MyProtocolStore(Context context) {
+        this(context, null);
+    }
+
+    /** A store whose identity key is {@code identityKeyId} rather than the active one; see {@link MyIdentityKeyStore}. */
+    public MyProtocolStore(Context context, Integer identityKeyId) {
         this.preKeyStore       = new MyPreKeyStore(context);
         this.signedPreKeyStore = new MyPreKeyStore(context);
-        this.identityKeyStore  = new MyIdentityKeyStore(context);
+        this.identityKeyStore  = new MyIdentityKeyStore(context, identityKeyId);
         this.sessionStore      = new MySessionStore(context);
     }
 

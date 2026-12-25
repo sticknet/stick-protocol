@@ -25,11 +25,13 @@ import com.stiiick.stickprotocol.database.IdentityKeyRecord;
 import com.stiiick.stickprotocol.keychain.Keychain;
 import com.stiiick.stickprotocol.recipient.LiveRecipientCache;
 import com.stiiick.stickprotocol.store.MySenderKeyStore;
+import com.stiiick.stickprotocol.store.MySessionStore;
 import com.stiiick.stickprotocol.store.MyProtocolStore;
 import com.stiiick.stickprotocol.util.Base64;
 import com.stiiick.stickprotocol.util.IdentityKeyUtil;
 import com.stiiick.stickprotocol.util.PreKeyUtil;
 import com.stiiick.stickprotocol.util.Preferences;
+import com.stiiick.stickprotocol.util.UuidUtil;
 import com.stiiick.stickprotocol.util.Util;
 
 import org.json.JSONArray;
@@ -69,6 +71,7 @@ import org.whispersystems.libsignal.protocol.SignalMessage;
 import org.whispersystems.libsignal.state.PreKeyBundle;
 import org.whispersystems.libsignal.state.PreKeyRecord;
 import org.whispersystems.libsignal.state.SignalProtocolStore;
+import org.whispersystems.libsignal.state.SessionRecord;
 import org.whispersystems.libsignal.state.SignedPreKeyRecord;
 import org.whispersystems.libsignal.util.KeyHelper;
 
@@ -622,8 +625,21 @@ public class StickProtocol {
      * @return plaintext - String
      */
     public String decryptTextPairwise(String senderId, boolean isStickyKey, String cipher) {
+        return decryptTextPairwise(senderId, isStickyKey, cipher, null);
+    }
+
+    /**
+     * As above, with the protocol store bound to the identity key {@code identityKeyId} (null: the active one):
+     * a prekey message encrypted to an older identity key of this account opens only with that key. Returns null
+     * when the account does not hold that key.
+     */
+    private String decryptTextPairwise(String senderId, boolean isStickyKey, String cipher, Integer identityKeyId) {
+        if (identityKeyId != null && IdentityKeyUtil.getIdentityKeyPair(context, identityKeyId) == null) {
+            Log.e(TAG, "decryptTextPairwise: identity key " + identityKeyId + " is not stored");
+            return null;
+        }
         try {
-            SignalProtocolStore store = new MyProtocolStore(context);
+            SignalProtocolStore store = new MyProtocolStore(context, identityKeyId);
             SignalProtocolAddress signalProtocolAddress = new SignalProtocolAddress(senderId, 0);
             SessionCipher sessionCipher = new SessionCipher(store, signalProtocolAddress);
             byte[] bytes;
@@ -639,7 +655,7 @@ public class StickProtocol {
                  | UntrustedIdentityException | InvalidVersionException | InvalidKeyIdException
                  | InvalidKeyException | NoSessionException | IOException e) {
             Log.e(TAG, "unexpected", e);
-            SignalProtocolStore store = new MyProtocolStore(context);
+            SignalProtocolStore store = new MyProtocolStore(context, identityKeyId);
             SignalProtocolAddress signalProtocolAddress = new SignalProtocolAddress(senderId, 0);
             SessionCipher sessionCipher = new SessionCipher(store, signalProtocolAddress);
             byte[] bytes = null;
@@ -926,8 +942,7 @@ public class StickProtocol {
             if (localChainIsAtOrBeyond(senderKeyRecord, keyId, serverStep)) {
                 // This device already holds this chain at or past the step the server knows. Resetting to the
                 // server's step would make it re-use message keys, and with them an AES key and IV, for new
-                // plaintexts. Decided before the decrypt below, which swaps the identity key and costs a pairwise
-                // decryption.
+                // plaintexts. Decided before the decrypt below, which costs a pairwise decryption.
                 return;
             }
             String key = decryptStickyKey(userId, senderKey.getString("key"), senderKey.getInt("identityKeyId"));
@@ -988,38 +1003,34 @@ public class StickProtocol {
     }
 
     /***
-     * This method is used to decrypt a sticky key (sender key). Before attempting to decrypt the ciphertext,
-     * it will check and swap the current active identity key if needed.
+     * This method is used to decrypt a sticky key (sender key) that was encrypted to the identity key
+     * {@code identityKeyId} of this account, which may be an older one. The protocol store used for the decryption
+     * is bound to that key; nothing global changes, so rotations and other decryptions running at the same time
+     * are unaffected. Before 1.4.0 the active identity key was swapped process-wide for the duration of the call,
+     * which let a concurrent rotation sign with, or a concurrent decryption use, the wrong key.
      *
      * @param senderId - userId of the sender
      * @param cipher - the encrypted key
      * @param identityKeyId - the identity key id of the target user that was used to encrypt the sender key
+     * @return the decrypted key, or null when it does not decrypt or the identity key is not stored
      */
     public String decryptStickyKey(String senderId, String cipher, int identityKeyId) {
-        int activeIdentityKeyId = Preferences.getActiveIdentityKeyId(context);
-        // Swap identity key if needed
-        if (activeIdentityKeyId != identityKeyId && !swapIdentityKey(identityKeyId)) return null;
-        try {
-            return decryptTextPairwise(senderId, true, cipher);
-        } finally {
-            // The swap is in-memory and process-wide; it must not outlive this call, even on an exception.
-            if (activeIdentityKeyId != identityKeyId) swapIdentityKey(activeIdentityKeyId);
-        }
+        return decryptTextPairwise(senderId, true, cipher, identityKeyId);
     }
 
-    /***
-     * This method is used to swap the identity key, setting the provided keyId as being active.
-     *
-     * @param keyId - int
+    /**
+     * The identity public key of the other side of the pairwise session with {@code oneTimeId}, base64 of the
+     * serialized key, or null when there is no session. It names the key the session was built against, which a
+     * standard-session sender key upload sends so the recipient can open the key with that identity key after a
+     * rotation (server library 1.4.0, `identity_key_public`).
      */
-    public boolean swapIdentityKey(int keyId) {
-        if (keyId == Preferences.getActiveIdentityKeyId(context)) {
-            IdentityKeyUtil.useActiveIdentityKey(context);
-            return DatabaseFactory.getIdentityKeyDatabase(context).getIdentityKey(keyId) != null;
-        }
-        return IdentityKeyUtil.useIdentityKey(context, keyId);
+    public String getRemoteIdentityKey(String oneTimeId) {
+        if (oneTimeId == null || !UuidUtil.isUuid(oneTimeId)) return null;  // sessions are keyed by UUID; nothing else has one
+        SessionRecord record = new MySessionStore(context).loadSession(new SignalProtocolAddress(oneTimeId, 0));
+        if (record == null || record.isFresh()) return null;
+        IdentityKey remote = record.getSessionState().getRemoteIdentityKey();
+        return remote == null ? null : Base64.encodeBytes(remote.serialize());
     }
-
 
     /****************************** END OF STICKY SESSION METHODS ******************************/
 
@@ -1029,6 +1040,11 @@ public class StickProtocol {
      * This method is used to refresh the identity key creating a new identity key and setting it as
      * active.
      *
+     * Since 1.4.0 the new identity key comes with a new signed prekey signed by it, under `signedPreKey` (the
+     * shape {@link #refreshSignedPreKey} returns), and the server activates both in one transaction. A rotation
+     * in two requests left a window in which a bundle paired the new identity key with a signed prekey signed by
+     * the old one, which a client checking the signature refuses.
+     *
      * @param identityKeyAge - lifetime of an identity key in millis (ex.: TimeUnit.DAYS.toMillis(7))
      * @return identity key as a JSONObject containing the following:
      * * id - int, id of the identity key
@@ -1036,6 +1052,7 @@ public class StickProtocol {
      * * cipher - String, private part encrypted
      * * salt - String, salt used to encrypt the private part
      * * timestamp - Long, unix timestamp
+     * * signedPreKey - JSONObject, the new signed prekey (id, public, signature, cipher, salt, timestamp)
      */
     public JSONObject refreshIdentityKey(long identityKeyAge) throws Exception {
         long activeDuration = System.currentTimeMillis() - Preferences.getActiveIdentityKeyTimestamp(context);
@@ -1043,6 +1060,7 @@ public class StickProtocol {
             SignalProtocolStore store = new MyProtocolStore(context);
             IdentityKeyUtil.generateIdentityKeys(context);
             IdentityKeyPair identityKey = store.getIdentityKeyPair();
+            SignedPreKeyRecord signedPreKey = PreKeyUtil.generateSignedPreKey(context, identityKey, true);
 
             String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
             HashMap<String, String> serviceMap = new HashMap();
@@ -1055,6 +1073,15 @@ public class StickProtocol {
             identityKeyJson.put("cipher", signedCipherMap.get("cipher"));
             identityKeyJson.put("salt", signedCipherMap.get("salt"));
             identityKeyJson.put("timestamp", Long.toString(Preferences.getActiveIdentityKeyTimestamp(context)));
+            JSONObject signedPreKeyJson = new JSONObject();
+            signedPreKeyJson.put("id", signedPreKey.getId());
+            signedPreKeyJson.put("public", Base64.encodeBytes(signedPreKey.getKeyPair().getPublicKey().serialize()));
+            signedPreKeyJson.put("signature", Base64.encodeBytes(signedPreKey.getSignature()));
+            HashMap<String, String> spkCipherMap = sealPrivateKey(signedPreKey.getKeyPair().getPrivateKey().serialize(), "spk", signedPreKey.getId(), password, userId);
+            signedPreKeyJson.put("cipher", spkCipherMap.get("cipher"));
+            signedPreKeyJson.put("salt", spkCipherMap.get("salt"));
+            signedPreKeyJson.put("timestamp", Long.toString(signedPreKey.getTimestamp()));
+            identityKeyJson.put("signedPreKey", signedPreKeyJson);
             return identityKeyJson;
         }
         return null;
@@ -1711,13 +1738,21 @@ public class StickProtocol {
      * @param cipherSenderKey - encrypted sender key
      */
     public void initStandardGroupSession(String senderId, String groupId, String cipherSenderKey) {
+        initStandardGroupSession(senderId, groupId, cipherSenderKey, null);
+    }
+
+    /**
+     * As above, with the identity key the sender sealed the key to (server library 1.4.0 returns it as
+     * `identity_key_ids`), so a key sealed before a rotation of this account still opens. Null: the active key.
+     */
+    public void initStandardGroupSession(String senderId, String groupId, String cipherSenderKey, Integer identityKeyId) {
         try {
             if (cipherSenderKey != null) {
                 SenderKeyStore senderKeyStore = new MySenderKeyStore(context);
                 SignalProtocolAddress signalProtocolAddress = new SignalProtocolAddress(senderId, 0);
                 SenderKeyName senderKeyName = new SenderKeyName(groupId, signalProtocolAddress);
                 GroupSessionBuilder groupSessionBuilder = new GroupSessionBuilder(senderKeyStore);
-                String senderKey = decryptTextPairwise(senderId, false, cipherSenderKey);
+                String senderKey = decryptTextPairwise(senderId, false, cipherSenderKey, identityKeyId);
                 if (senderKey != null) {
                     SenderKeyDistributionMessage senderKeyDistributionMessage = new SenderKeyDistributionMessage(Base64.decode(senderKey));
                     groupSessionBuilder.process(senderKeyName, senderKeyDistributionMessage);
@@ -1748,7 +1783,6 @@ public class StickProtocol {
      * This method is used to reset the database on a user's device wiping all keys data.
      */
     public void resetDatabase() {
-        IdentityKeyUtil.useActiveIdentityKey(context);
         DatabaseFactory.getInstance(context).resetDatabase(context);
         Preferences.resetPreferences(context);
         KEK_CACHE.clear();

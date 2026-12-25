@@ -1,6 +1,6 @@
 {
   "name": "stick-protocol-handlers",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Client handlers for the Stick Protocol - an end-to-end encryption protocol tailored for social network platforms",
   "main": "dist/StickProtocolHandlers.js",
   "types": "dist/StickProtocolHandlers.d.ts",
