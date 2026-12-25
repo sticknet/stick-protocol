@@ -69,8 +69,12 @@ A version 1 cipher is always exactly 64 bytes and a version 2 cipher exactly 62 
 so length decides and the marker confirms; a version 1 cipher whose random IV happens to begin with 0x02 is still
 64 bytes. `stick_protocol.stick_protocol.key_cipher_format(cipher)` returns `(1, None)`, `(2, parameter_set)` or
 `(None, None)`; `key_cipher_version` just the version. The server stores both, and an account may hold both at
-once (a device on an older app can still add version 1 prekeys), so clients decide per row. Uploads of new keys
-and the two re-encryption calls refuse a cipher in neither format.
+once (a device on an older app can still add version 1 prekeys), so clients decide per row. The key writers
+(`process_pre_key_bundle`, `process_pre_keys`, `update_active_ik`, `update_active_spk`) raise `InvalidKeyCipher`
+for a cipher in neither format or a salt that is not 32 bytes, and the two re-encryption calls answer
+`wrong_format`; nothing is stored either way. The integrating server's own request validation must accept both
+formats (through `key_cipher_format` and `is_key_salt`) before a version 2 client can upload at all: a validator
+that still requires the 64-byte version 1 size refuses every version 2 upload before it reaches this library.
 
 ### Restore
 
@@ -85,9 +89,11 @@ is no partial install, so a server that alters or swaps rows cannot leave a devi
 When a login returns any version 1 row, the client derives `kek` (under the account's existing `backup_salt` if
 any version 2 row is present, otherwise a fresh one), re-encrypts the full set the login returned in version 2 and
 submits it to the server's upgrade endpoint with the login password hash: `StickProtocol.upgrade_key_ciphers`.
-The server checks the password, requires every stored key to be covered, every cipher to be version 2 and every
-salt to be the same 32-byte value, and writes all rows in one transaction or none. The password, its hash and its
-salt are not changed and no device is logged out. From then on the client writes version 2 for every new key it
+The server checks the password under the account's row lock, against the hash the row holds at that moment, so a
+password change that committed just before makes the upgrade fail (`wrong_password`) rather than store ciphers
+under a password the account no longer has. It requires every stored key to be covered, each key id listed once,
+every cipher to be version 2 and every salt to be the same 32-byte value, and writes all rows in one transaction or
+none. The password, its hash and its salt are not changed and no device is logged out. From then on the client writes version 2 for every new key it
 uploads (prekey refills, signed-prekey and identity-key rotations).
 
 A device on an older app cannot read version 2 rows: once an account has upgraded, that device keeps working while
@@ -103,9 +109,12 @@ next login on a current app upgrades it again.
 
 ### Retiring version 1
 
-`python manage.py key_cipher_report` counts rows per format and accounts that still hold a version 1 row. The
-version 1 reader on the clients, and the server's acceptance of version 1 uploads, can be removed in a later
-release once that count has stayed at zero for a release cycle.
+`python manage.py key_cipher_report` counts the private-key rows this library stores (identity keys, signed
+prekeys, prekeys) per format, and the accounts that still hold a version 1 row. It covers exactly those rows. Once
+the count has stayed at zero for a release cycle, the server can stop accepting version 1 key uploads and the
+clients can drop the version 1 path for private keys. An integrating server that encrypts other data with the same
+construction (Sticknet's Vault files, notes and profile picture use the version 1 scheme per item) keeps its own
+count for those, and a client whose version 1 reader serves both can only lose it once both counts are zero.
 
 ## Test vectors
 

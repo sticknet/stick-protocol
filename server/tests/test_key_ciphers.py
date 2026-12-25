@@ -9,7 +9,8 @@ from django.test import TestCase
 
 from stick_protocol.models import IdentityKey, PreKey, SignedPreKey
 from stick_protocol.stick_protocol import (KEY_CIPHER_V1_LENGTH, KEY_CIPHER_V2_LENGTH, KEY_CIPHER_V2_MARKER,
-                                           StickProtocol, is_key_salt, key_cipher_format, key_cipher_version)
+                                           InvalidKeyCipher, StickProtocol, is_key_salt, key_cipher_format,
+                                           key_cipher_version, key_id_of)
 from tests.groups.models import Group
 from tests.users.models import Device, User
 
@@ -119,10 +120,50 @@ class TestUpgradeKeyCiphers(TestCase):
         self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': True})
         self.assertEqual(stored(self.user), rows)
 
-    def test_the_wrong_password_is_refused_before_anything_is_read(self):
+    def test_the_wrong_password_is_refused_and_nothing_is_written(self):
         data = v2_submission(self.user, current_pass='wrong')
         self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': False, 'reason': 'wrong_password'})
         self.assertUnchanged()
+
+    def test_a_password_change_that_committed_after_the_caller_loaded_the_user_makes_the_upgrade_fail(self):
+        # The request handler loaded `stale` with the old hash; another device's password change then committed.
+        # Ciphers under the old password must not land on an account whose password is now the new one.
+        stale = User.objects.get(pk=self.user.pk)
+        other_device = User.objects.get(pk=self.user.pk)
+        other_device.set_password('changed-hash')
+        other_device.save()
+        data = v2_submission(self.user)  # current_pass is still the old PASSWORD
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, stale), {'success': False, 'reason': 'wrong_password'})
+        self.assertUnchanged()
+        # The check is against the locked row, not the instance: the new password passes through the same stale instance.
+        data['current_pass'] = 'changed-hash'
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, stale), {'success': True})
+        self.assertTrue(all(key_cipher_version(cipher) == 2 for cipher, _ in stored(self.user).values()))
+
+    def test_key_ids_are_integers_or_their_decimal_strings_each_listed_once(self):
+        self.assertEqual(key_id_of(7), 7)
+        self.assertEqual(key_id_of('7'), 7)
+        for bad in (True, False, 1.0, 1.7, '1.0', ' 1', '٣', '', None, [1], {'id': 1}):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                key_id_of(bad)
+        # A boolean or float id that int() would coerce to a real slot is refused as unusable, not filed under slot 1.
+        for bad in (True, 1.7, 1.0):
+            data = v2_submission(self.user)
+            data['pre_keys'][0]['id'] = bad
+            self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': False, 'reason': 'incomplete'}, repr(bad))
+        self.assertUnchanged()
+        # The same id twice in one group is ambiguous: refused as a whole, whichever cipher came last.
+        data = v2_submission(self.user)
+        data['pre_keys'].append(dict(data['pre_keys'][0], cipher=v2_cipher(0x77)))
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': False, 'reason': 'wrong_format'})
+        self.assertUnchanged()
+        # Decimal strings name the same slots as the integers the bundle carried.
+        data = v2_submission(self.user)
+        for group in ('pre_keys', 'signed_pre_keys', 'identity_keys'):
+            for entry in data[group]:
+                entry['id'] = str(entry['id'])
+        self.assertEqual(self.protocol.upgrade_key_ciphers(data, self.user), {'success': True})
+        self.assertEqual(len(stored(self.user)), 5)
 
     def test_a_set_that_misses_a_stored_key_is_refused(self):
         data = v2_submission(self.user)
@@ -274,6 +315,27 @@ class TestPasswordChangeAcceptsBothFormats(TestCase):
         self.assertTrue(all(key_cipher_version(cipher) == 2 for cipher, _ in stored(self.user).values()))
         self.assertEqual(User.objects.get(pk=self.user.pk).password_salt, salt(0x99))
 
+    def test_a_password_change_that_committed_meanwhile_is_refused_and_a_success_touches_only_the_password(self):
+        stale = User.objects.get(pk=self.user.pk)
+        other_device = User.objects.get(pk=self.user.pk)
+        other_device.set_password('changed-hash')
+        other_device.next_pre_key_id = 77
+        other_device.save()
+        entries = lambda model: [{'id': k, 'cipher': v1_cipher(k), 'salt': salt(k)}
+                                 for k in model.objects.filter(user=self.user).values_list('key_id', flat=True)]
+        data = {'current_pass': PASSWORD, 'new_pass': 'newer-hash', 'new_salt': salt(0x99), 'pre_keys': entries(PreKey),
+                'signed_pre_keys': entries(SignedPreKey), 'identity_keys': entries(IdentityKey)}
+        before = stored(self.user)
+        self.assertEqual(self.protocol.process_reencrypted_keys(data, stale), {'success': False, 'reason': 'wrong_password'})
+        self.assertEqual(stored(self.user), before)
+        self.assertTrue(User.objects.get(pk=self.user.pk).check_password('changed-hash'))
+        data['current_pass'] = 'changed-hash'
+        self.assertEqual(self.protocol.process_reencrypted_keys(data, stale), {'success': True})
+        fresh = User.objects.get(pk=self.user.pk)
+        self.assertTrue(fresh.check_password('newer-hash'))
+        self.assertEqual(fresh.password_salt, salt(0x99))
+        self.assertEqual(fresh.next_pre_key_id, 77, 'a stale instance must not write back the other columns')
+
     def test_the_completeness_check_counts_keys_stored_after_the_client_fetched_its_bundle(self):
         before = stored(self.user)
         data_entries = lambda model: [{'id': k, 'cipher': v1_cipher(k), 'salt': salt(k)}
@@ -302,3 +364,58 @@ class TestKeyCipherReport(TestCase):
         self.assertEqual(report['accounts_with_v1'], 1)
         protocol.upgrade_key_ciphers(v2_submission(alice), alice)
         self.assertEqual(StickProtocol.key_cipher_report()['accounts_with_v1'], 0)
+
+
+class TestKeyUploadsRefuseUnknownFormats(TestCase):
+    """The ordinary key writers store nothing a client could never decrypt, whatever the integrator's validation did."""
+
+    def setUp(self):
+        self.protocol = StickProtocol(User, Device, Group, session_life_cycle=100)
+        self.user = make_account('carol')
+
+    def pre_key(self, key_id, cipher=None, key_salt=None):
+        return {'id': key_id, 'public': PUBLIC, 'cipher': cipher or v2_cipher(key_id), 'salt': key_salt or salt(0x55)}
+
+    def test_pre_key_refills_take_both_formats_and_refuse_anything_else(self):
+        self.protocol.process_pre_keys({'pre_keys': [self.pre_key(20), self.pre_key(21, cipher=v1_cipher(21))],
+                                        'next_pre_key_id': 22}, self.user)
+        self.assertEqual(set(PreKey.objects.filter(user=self.user).values_list('key_id', flat=True)), {1, 2, 3, 20, 21})
+        for bad, why in ((self.pre_key(30, cipher='not a cipher'), 'junk cipher'),
+                         (self.pre_key(30, cipher=b64(bytes(40))), 'neither length'),
+                         (self.pre_key(30, cipher=v2_cipher(30, parameter_set=0x09)), 'unknown parameter set'),
+                         (self.pre_key(30, key_salt=b64(bytes(16))), 'short salt'),
+                         (self.pre_key(30, key_salt=5), 'salt not a string')):
+            with self.assertRaises(InvalidKeyCipher, msg=why):
+                self.protocol.process_pre_keys({'pre_keys': [self.pre_key(29), bad], 'next_pre_key_id': 31}, self.user)
+        self.assertFalse(PreKey.objects.filter(user=self.user, key_id__in=(29, 30)).exists(), 'nothing of a refused refill is stored')
+        self.assertEqual(User.objects.get(pk=self.user.pk).next_pre_key_id, 22)
+
+    def test_rotations_refuse_an_unreadable_key_before_touching_the_active_one(self):
+        bad = {'id': 2, 'public': PUBLIC, 'signature': SIGNATURE, 'cipher': b64(bytes(40)), 'salt': salt(2), 'timestamp': '2'}
+        with self.assertRaises(InvalidKeyCipher):
+            self.protocol.update_active_spk(bad, self.user)
+        self.assertEqual(list(SignedPreKey.objects.filter(user=self.user).values_list('key_id', 'active')), [(1, True)])
+        with self.assertRaises(InvalidKeyCipher):
+            self.protocol.update_active_ik({'id': 2, 'public': PUBLIC, 'cipher': v1_cipher(2), 'salt': 'short', 'timestamp': '2'}, self.user)
+        self.assertEqual(list(IdentityKey.objects.filter(user=self.user).values_list('key_id', 'active')), [(1, True)])
+        good = dict(bad, cipher=v2_cipher(2))
+        self.protocol.update_active_spk(good, self.user)
+        self.assertEqual(SignedPreKey.objects.get(user=self.user, active=True).key_id, 2)
+
+    def test_registration_refuses_the_bundle_as_a_whole(self):
+        dave = User.objects.create(username='dave')
+        bundle = {'identity_key': {'id': 1, 'public': PUBLIC, 'cipher': v2_cipher(1), 'salt': salt(0x55), 'timestamp': '1'},
+                  'signed_pre_key': {'id': 1, 'public': PUBLIC, 'signature': SIGNATURE, 'cipher': v2_cipher(2),
+                                     'salt': salt(0x55), 'timestamp': '1'},
+                  'pre_keys': [self.pre_key(1), self.pre_key(2, cipher=b64(bytes(61)))],
+                  'password_salt': salt(0x44), 'password_hash': PASSWORD, 'one_time_id': 'otid', 'local_id': 1,
+                  'next_pre_key_id': 3, 'device_id': 'd1', 'device_name': 'phone'}
+        with self.assertRaises(InvalidKeyCipher):
+            self.protocol.process_pre_key_bundle(bundle, dave)
+        self.assertFalse(IdentityKey.objects.filter(user=dave).exists() or SignedPreKey.objects.filter(user=dave).exists()
+                         or PreKey.objects.filter(user=dave).exists())
+        self.assertFalse(User.objects.get(pk=dave.pk).finished_registration)
+        bundle['pre_keys'][1] = self.pre_key(2)
+        self.protocol.process_pre_key_bundle(bundle, dave)
+        self.assertEqual(PreKey.objects.filter(user=dave).count(), 2)
+        self.assertTrue(User.objects.get(pk=dave.pk).finished_registration)

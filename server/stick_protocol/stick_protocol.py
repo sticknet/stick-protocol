@@ -72,6 +72,40 @@ def is_key_salt(salt):
     return raw is not None and len(raw) == KEY_SALT_LENGTH
 
 
+def key_id_of(value):
+    """
+    A submitted key id as the server stores it: an integer, or a string of ASCII digits (the clients send the
+    integer the login bundle gave them). Nothing is coerced: a boolean, a float or any other value raises
+    ValueError, because `int()` would quietly turn `True` or `1.7` into id 1 and file a cipher under a slot its
+    associated data does not name.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError('not a key id: %r' % (value,))
+    if isinstance(value, str) and not (value.isascii() and value.isdigit()):
+        raise ValueError('not a key id: %r' % (value,))
+    return int(value)
+
+
+def check_key_material(key):
+    """
+    Raises `InvalidKeyCipher` unless `key['cipher']` is a well-formed cipher of a known backup format and
+    `key['salt']` a 32-byte salt. The key writers call this before storing anything, so a row no client could ever
+    decrypt is never created; the two re-encryption calls make the same check and answer `wrong_format`.
+    """
+    if key_cipher_format(key['cipher'])[0] is None or not is_key_salt(key['salt']):
+        raise InvalidKeyCipher('cipher or salt is in no known backup format')
+
+
+class InvalidKeyCipher(ValueError):
+    """
+    Raised by the key writers (`process_pre_key_bundle`, `process_pre_keys`, `update_active_ik`,
+    `update_active_spk`) when an uploaded cipher is in neither backup format (see `key_cipher_format`) or its salt
+    is not 32 bytes. Nothing is written. The integrating server's request validation normally refuses such an
+    upload first and should accept both formats; this is the library's own guarantee, so a bad-request status is
+    the right answer when it does fire.
+    """
+
+
 class KeyIdConflict(Exception):
     """
     Raised by `update_active_ik` / `update_active_spk` when the upload repeats a key_id the user already holds but
@@ -97,6 +131,8 @@ class StickProtocol():
         identity_key = data['identity_key']
         signed_pre_key = data['signed_pre_key']
         pre_keys = data['pre_keys']
+        for key in (identity_key, signed_pre_key, *pre_keys):
+            check_key_material(key)
         IdentityKey.objects.create(key_id=identity_key['id'], public=identity_key['public'],
                                    user=user, cipher=identity_key['cipher'], salt=identity_key['salt'],
                                    timestamp=identity_key['timestamp'], active=True)
@@ -123,6 +159,8 @@ class StickProtocol():
         This method save pre_keys and updates the next_pre_key_id value
         """
         pre_keys = data['pre_keys']
+        for pre_key in pre_keys:
+            check_key_material(pre_key)
         for pre_key in pre_keys:
             PreKey.objects.create(public=pre_key['public'], key_id=pre_key['id'], user=user, cipher=pre_key['cipher'],
                                   salt=pre_key['salt'])
@@ -662,13 +700,21 @@ class StickProtocol():
         self._rotate(IdentityKey, user, data, ('public', 'cipher', 'salt', 'timestamp'))
 
     @staticmethod
-    def _lock_user(user):
-        """Takes the user's row lock for the rest of the current transaction (a no-op on databases without one)."""
-        type(user)._default_manager.select_for_update().filter(pk=user.pk).values_list('pk', flat=True).first()
+    def _lock_user(user, refresh=()):
+        """
+        Takes the user's row lock for the rest of the current transaction (a no-op on databases without one).
+        `refresh` names fields to reload onto `user` from the locked row, for a check that must see what the lock
+        waited for: a password change that committed after the caller loaded `user` is only visible this way.
+        """
+        row = type(user)._default_manager.select_for_update().filter(pk=user.pk).values_list('pk', *refresh).first()
+        if row is not None:
+            for name, value in zip(refresh, row[1:]):
+                setattr(user, name, value)
 
     @staticmethod
     def _rotate(model, user, data, fields):
         values = {field: data[field] for field in fields}
+        check_key_material(data)
         with transaction.atomic():
             StickProtocol._lock_user(user)
             existing = model.objects.filter(user=user, key_id=data['id']).order_by('-id').first()
@@ -831,10 +877,13 @@ class StickProtocol():
         refresh), so clients should re-encrypt the full set the server returns, not what they hold locally.
         Submitted ids the server does not hold are ignored.
 
-        The current password is checked here, before any write, and all writes happen in one transaction. The
-        integrating server must not write anything else that depends on the new password (for example re-encrypted
-        application data) before this method has returned success, and should run the whole password change in the
-        same transaction. Failed checks count towards the same attempt limit as `verify_password_and_get_keys`.
+        The current password is checked under the user's row lock, against the password hash the row holds at that
+        moment rather than the one the caller's `user` instance was loaded with, so a password change that committed
+        meanwhile makes this attempt fail instead of storing ciphers under a password the account no longer has.
+        All writes happen in the same transaction. The integrating server must not write anything else that depends
+        on the new password (for example re-encrypted application data) before this method has returned success,
+        and should run the whole password change in the same transaction. Failed checks count towards the same
+        attempt limit as `verify_password_and_get_keys`.
 
         The ciphers may be in either format, all in the same one: a client on backup format v2 re-encrypts under
         the new password in v2 with a fresh backup salt in every row, an older client in v1. Each cipher must be a
@@ -845,19 +894,19 @@ class StickProtocol():
         Returns `{'success': True}` or `{'success': False, 'reason': <'wrong_password' | 'incomplete' |
         'wrong_format' | 'salt_mismatch'>}`; the last two as in `upgrade_key_ciphers`.
         """
-        if not user.check_password(data['current_pass']):
-            return {'success': False, 'reason': 'wrong_password'}
         submitted, reason = self._submitted_key_ciphers(data)
         if reason:
             return {'success': False, 'reason': reason}
         with transaction.atomic():
-            self._lock_user(user)
+            self._lock_user(user, refresh=('password',))
+            if not user.check_password(data['current_pass']):
+                return {'success': False, 'reason': 'wrong_password'}
             reason = self._write_key_ciphers(user, submitted)
             if reason:
                 return {'success': False, 'reason': reason}
             user.password_salt = data['new_salt']
             user.set_password(data['new_pass'])
-            user.save()
+            user.save(update_fields=['password', 'password_salt'])
         return {'success': True}
 
     def upgrade_key_ciphers(self, data, user):
@@ -871,22 +920,25 @@ class StickProtocol():
         salt are untouched, and no device is logged out; this is not a password change.
 
         Like `process_reencrypted_keys`, the submission must cover every stored key, the current password is checked
-        first, and everything is written in one transaction under the user's row lock or nothing is. A second
-        device upgrading concurrently simply writes a complete set of its own; the last one wins, and each row
-        stays decryptable on its own because it carries its salt.
+        under the user's row lock against the hash the row holds then (a password change that committed meanwhile
+        makes the upgrade fail rather than store ciphers under the old password), and everything is written in that
+        transaction or nothing is. A second device upgrading concurrently simply writes a complete set of its own;
+        the last one wins, and each row stays decryptable on its own because it carries its salt.
 
         Returns `{'success': True}` or `{'success': False, 'reason': <'wrong_password' | 'incomplete' |
         'wrong_format' | 'salt_mismatch'>}`. `wrong_format` is a cipher that is not v2 or that names an unknown
-        Argon2id parameter set, a submission naming more than one parameter set, or a salt that is not 32 bytes;
-        `salt_mismatch` is more than one salt in a v2 submission.
+        Argon2id parameter set, a submission naming more than one parameter set, a salt that is not 32 bytes, or a
+        key id listed twice in one group; `salt_mismatch` is more than one salt in a v2 submission. The shape of the
+        submission is checked before the lock is taken and before the password, since it says nothing about the
+        password; `incomplete` for a missing key is decided under the lock.
         """
-        if not user.check_password(data['current_pass']):
-            return {'success': False, 'reason': 'wrong_password'}
         submitted, reason = self._submitted_key_ciphers(data, require_version=2)
         if reason:
             return {'success': False, 'reason': reason}
         with transaction.atomic():
-            self._lock_user(user)
+            self._lock_user(user, refresh=('password',))
+            if not user.check_password(data['current_pass']):
+                return {'success': False, 'reason': 'wrong_password'}
             reason = self._write_key_ciphers(user, submitted)
         if reason:
             return {'success': False, 'reason': reason}
@@ -900,8 +952,9 @@ class StickProtocol():
 
         Every cipher must be a well-formed v1 or v2 cipher and every salt a 32-byte salt, all ciphers in one
         format (`require_version` names which, when it matters); a v2 submission must name one Argon2id parameter
-        set and carry one salt, the account's backup salt. `wrong_format` for any of these, except more than one
-        salt, which is `salt_mismatch`. An entry without a usable id, cipher or salt is `incomplete`.
+        set and carry one salt, the account's backup salt; a key id may appear once per group. `wrong_format` for
+        any of these, except more than one salt, which is `salt_mismatch`. An entry without a usable id (an integer
+        or its decimal string, see `key_id_of`), cipher or salt is `incomplete`.
         """
         submitted = {}
         versions, parameter_sets, salts = set(), set(), set()
@@ -909,11 +962,11 @@ class StickProtocol():
             by_id = {}
             for key in data.get(name, None) or []:
                 try:
-                    key_id, cipher, salt = int(key['id']), key['cipher'], key['salt']
+                    key_id, cipher, salt = key_id_of(key['id']), key['cipher'], key['salt']
                 except (KeyError, TypeError, ValueError):
                     return None, 'incomplete'
                 version, parameter_set = key_cipher_format(cipher)
-                if version is None or not is_key_salt(salt):
+                if version is None or not is_key_salt(salt) or key_id in by_id:
                     return None, 'wrong_format'
                 versions.add(version)
                 parameter_sets.add(parameter_set)
