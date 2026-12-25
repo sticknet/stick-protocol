@@ -66,7 +66,7 @@ Gradle:
 
 ```gradle
 dependencies {
-   implementation 'com.github.sticknet:stick-protocol:+'
+   implementation 'com.github.sticknet:stick-protocol:1.3.0'
 }
 ```
 
@@ -101,7 +101,7 @@ The <a href="https://github.com/sticknet/stick-protocol/blob/main/client-handler
 TypeScript class</a> contains full usage documentation.
 
 ```
-yarn add stick-protocol-handlers@1.2.2
+yarn add stick-protocol-handlers@1.4.0
 ```
 
 ## Verification Tests

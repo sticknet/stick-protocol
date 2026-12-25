@@ -2,7 +2,8 @@
 
 ## 1.4.0
 
-Client handlers for server library 1.4.0 and the native libraries' identity-key changes (companion review R13,
+Released 25 December 2026 (tag `handlers-1.4.0`; 1.3.0 below was never published, so this is the first release
+after 1.2.3). Client handlers for server library 1.4.0 and the native libraries' identity-key changes (companion review R13,
 R14; todo T5), and the identity key chain with trust on first use (audit A1, A7, I4; companion review R1).
 
 Added

@@ -1208,7 +1208,7 @@
 					"@loader_path/Frameworks",
 				);
 				MACH_O_TYPE = mh_dylib;
-				MARKETING_VERSION = 1.2.1;
+				MARKETING_VERSION = 1.3.0;
 				NEW_SETTING = "";
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_SWIFT_FLAGS = "$(inherited) -D COCOAPODS -Xcc -fmodule-map-file=\"${PODS_CONFIGURATION_BUILD_DIR}/CryptoSwift/CryptoSwift.modulemap\" -Xcc -fmodule-map-file=\"${PODS_CONFIGURATION_BUILD_DIR}/SignalArgon2/SignalArgon2.modulemap\" -Xcc -fmodule-map-file=\"${PODS_CONFIGURATION_BUILD_DIR}/SimpleKeychain/SimpleKeychain.modulemap\" -Xcc -fmodule-map-file=\"${PODS_ROOT}/Headers/Public/Mantle/Mantle.modulemap\" -Xcc -fmodule-map-file=\"${PODS_ROOT}/Headers/Public/SQLCipher/SQLCipher.modulemap\" -Xcc -fmodule-map-file=\"${PODS_ROOT}/Headers/Public/YapDatabase/YapDatabase.modulemap\" -Xfrontend -module-interface-preserve-types-as-written";
@@ -1247,7 +1247,7 @@
 					"@loader_path/Frameworks",
 				);
 				MACH_O_TYPE = mh_dylib;
-				MARKETING_VERSION = 1.2.1;
+				MARKETING_VERSION = 1.3.0;
 				NEW_SETTING = "";
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_SWIFT_FLAGS = "$(inherited) -D COCOAPODS -Xcc -fmodule-map-file=\"${PODS_CONFIGURATION_BUILD_DIR}/CryptoSwift/CryptoSwift.modulemap\" -Xcc -fmodule-map-file=\"${PODS_CONFIGURATION_BUILD_DIR}/SignalArgon2/SignalArgon2.modulemap\" -Xcc -fmodule-map-file=\"${PODS_CONFIGURATION_BUILD_DIR}/SimpleKeychain/SimpleKeychain.modulemap\" -Xcc -fmodule-map-file=\"${PODS_ROOT}/Headers/Public/Mantle/Mantle.modulemap\" -Xcc -fmodule-map-file=\"${PODS_ROOT}/Headers/Public/SQLCipher/SQLCipher.modulemap\" -Xcc -fmodule-map-file=\"${PODS_ROOT}/Headers/Public/YapDatabase/YapDatabase.modulemap\" -Xfrontend -module-interface-preserve-types-as-written";
