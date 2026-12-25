@@ -8,7 +8,7 @@ R14; todo T5), and the identity key chain with trust on first use (audit A1, A7,
 Added
 - Every bundle the handlers fetch is judged by the native library's `trustIdentity` before a session is built
   from it, with the chain the server sends (`identityKeyChain`; a bundle without one, from a server before 1.4.0,
-  is judged by its identity key alone). A standard session's one-time address is pinned with the same chain. What
+  is judged by its identity key alone; one whose chain does not end at the bundle's identity key is `invalid`). A standard session's one-time address is pinned with the same chain. What
   happens on `changed` (the chain does not reach the key the device trusts) or `invalid` (a malformed chain)
   follows the identity mode: `off` accepts silently, `warn` (the default) calls `onIdentityChanged(userId,
   status)` and continues, `enforce` calls it and refuses the operation with `IdentityChangedError`. The mode is
@@ -16,8 +16,9 @@ Added
 - After a sticky sender key is installed, and after standard keys are exchanged, `resolvePendingIdentityChanges`
   fetches the chain (`fetch-ik-chain/`) of every contact whose message arrived under a key other than the one on
   record and lets the library judge it; a change is reported through `onIdentityChanged`, never thrown.
-  `acceptIdentity(userId)` records the user's acceptance of a new identity; `safetyNumber(userId)` returns the 60
-  digits from this account's root key and the contact's when the library offers `safetyNumber`;
+  `acceptIdentity(userId)` records the user's acceptance of a new identity; `safetyNumber(userId)` hands this account's own
+  chain to the library's `safetyNumber`, which returns the 60 digits once it has checked the chain against the
+  device's keys;
   `fetchIdentityKeyChain(userId, stickId?)` is the raw fetch. The `StickProtocol` type requires `trustIdentity`,
   `acceptIdentity` and `pendingIdentityChanges`.
 - Standard-session sender keys are uploaded with the recipient's identity public key the pairwise session was

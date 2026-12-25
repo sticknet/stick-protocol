@@ -1039,14 +1039,15 @@ public class SP {
     public func trustIdentity(userId: String, chain: [[String: Any]]) -> String {
         guard let manager = try? encryptionManager(), let entries = try? IdentityChain.parse(chain) else { return IdentityChain.Status.invalid.rawValue }
         let record = manager.storage.contactIdentityRecord(forAddressName: userId)
-        let status = IdentityChain.evaluate(root: record?.root, lastSeen: record?.lastSeen, pending: record?.pending, chain: entries, verify: verifier(manager))
+        let status = IdentityChain.evaluate(root: record?.root, lastSeen: record?.lastSeen, lastSeenId: record?.lastSeenId, pending: record?.pending, chain: entries, verify: verifier(manager))
         if let last = entries.last {
             switch status {
             case .pinned:
-                manager.storage.storeContactIdentity(.init(root: entries[0].publicKey, lastSeen: last.publicKey), forAddressName: userId)
+                manager.storage.storeContactIdentity(.init(root: entries[0].publicKey, lastSeen: last.publicKey, lastSeenId: last.id), forAddressName: userId)
             case .trusted:
-                if var record = record, record.lastSeen != last.publicKey || record.pending != nil {
+                if var record = record, record.lastSeen != last.publicKey || record.pending != nil || record.lastSeenId == nil {
                     record.lastSeen = last.publicKey
+                    record.lastSeenId = last.id
                     record.pending = nil
                     manager.storage.storeContactIdentity(record, forAddressName: userId)
                 }
@@ -1063,7 +1064,7 @@ public class SP {
     public func acceptIdentity(userId: String, chain: [[String: Any]]) -> Bool {
         guard let manager = try? encryptionManager(), let entries = try? IdentityChain.parse(chain), let last = entries.last,
               IdentityChain.verify(entries, verify: verifier(manager)) else { return false }
-        manager.storage.storeContactIdentity(.init(root: entries[0].publicKey, lastSeen: last.publicKey), forAddressName: userId)
+        manager.storage.storeContactIdentity(.init(root: entries[0].publicKey, lastSeen: last.publicKey, lastSeenId: last.id), forAddressName: userId)
         return true
     }
 
@@ -1092,13 +1093,17 @@ public class SP {
     }
 
     /**
-     * The safety number between this account and `userId`: this account's root identity key (`myRootPublic`, the
-     * start of the chain the server serves for this account, base64) and the contact's pinned root, each reduced
-     * to 30 digits and joined in lexical order. Nil when the contact is not pinned.
+     * The safety number between this account and `userId`: this account's root identity key and the contact's
+     * pinned root, each reduced to 30 digits and joined in lexical order. The own root is the start of `ownChain`,
+     * the chain the server serves for this account, accepted only when the chain verifies and starts at a key this
+     * device holds under that id, so the server cannot put another root in front of the account's keys. Nil when
+     * the contact is not pinned or the own chain is not this device's.
      */
-    public func safetyNumber(myRootPublic: String, userId: String) -> String? {
+    public func safetyNumber(ownChain: [[String: Any]], userId: String) -> String? {
         guard let manager = try? encryptionManager(), let record = manager.storage.contactIdentityRecord(forAddressName: userId),
-              let myRoot = Data(base64Encoded: myRootPublic) else { return nil }
+              let own = try? IdentityChain.parse(ownChain), let first = own.first else { return nil }
+        let held = manager.storage.loadIdentityKey(withId: first.id)?.publicKey
+        guard let myRoot = IdentityChain.ownRoot(own, heldPublicKeyOfFirst: held, verify: verifier(manager)) else { return nil }
         return IdentityChain.safetyNumber(myRoot: myRoot, myUserId: myUserId, theirRoot: record.root, theirUserId: userId)
     }
 

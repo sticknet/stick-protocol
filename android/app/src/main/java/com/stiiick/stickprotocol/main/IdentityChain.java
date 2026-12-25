@@ -116,21 +116,48 @@ public final class IdentityChain {
     }
 
     /**
-     * The trust decision for a contact. `root` and `lastSeen` are the pinned record (both null when the contact
-     * is new) and `pending` a key that arrived in a message and is not `lastSeen` (or null); `chain` is what the
-     * server presented, oldest first. A chain that reaches the pinned root, or the key last seen, through valid
-     * links is a rotation; one that reaches neither is a change the user must judge. A pending key the chain does
-     * not list is a change too: something sent under a key the server does not attribute to the contact.
+     * The trust decision for a contact. `root`, `lastSeen` and `lastSeenId` are the pinned record (root and last
+     * seen null when the contact is new; the id null when the key in use was met in a message and no chain has
+     * named it yet), `pending` a key that arrived in a message and is not `lastSeen` (or null); `chain` is what
+     * the server presented, oldest first.
+     *
+     * - A chain ending at the key in use is trusted as it is: that key is already trusted, and its history is not
+     *   needed (so a damaged signature in the server's copy cannot turn an unchanged contact into an alarm).
+     * - Otherwise the links must verify. A chain through the key in use is a rotation. One from the pinned root
+     *   that bypasses the key in use (another device of the account rotated from an earlier key) is accepted only
+     *   when the new key's id is above the one in use: key ids grow per account, so a chain ending at a lower id
+     *   points back to a retired key, which a rotation was meant to leave behind.
+     * - A chain reaching neither is a change the user must judge.
+     * - A pending key the chain does not list is a change too: something sent under a key the server does not
+     *   attribute to the contact. One it lists, even a retired key, is a message sealed before a rotation.
      */
-    public static Status evaluate(byte[] root, byte[] lastSeen, byte[] pending, List<Entry> chain) {
-        if (chain.isEmpty() || !verify(chain)) return Status.INVALID;
-        if (root == null || lastSeen == null) return Status.PINNED;
-        if (pending != null && indexOf(chain, pending) < 0) return Status.CHANGED;
-        byte[] presented = chain.get(chain.size() - 1).publicKey;
-        if (Arrays.equals(presented, lastSeen)) return Status.TRUSTED;
-        int anchor = indexOf(chain, root);
-        if (anchor < 0) anchor = indexOf(chain, lastSeen);
-        return anchor >= 0 && linksVerify(chain, anchor) ? Status.TRUSTED : Status.CHANGED;
+    public static Status evaluate(byte[] root, byte[] lastSeen, Integer lastSeenId, byte[] pending, List<Entry> chain) {
+        if (chain.isEmpty()) return Status.INVALID;
+        if (root == null || lastSeen == null) return verify(chain) ? Status.PINNED : Status.INVALID;
+        if (pending != null) {
+            if (!verify(chain)) return Status.INVALID;
+            if (indexOf(chain, pending) < 0) return Status.CHANGED;
+        }
+        Entry presented = chain.get(chain.size() - 1);
+        if (Arrays.equals(presented.publicKey, lastSeen)) return Status.TRUSTED;
+        if (!verify(chain)) return Status.INVALID;
+        if (indexOf(chain, lastSeen) >= 0) return Status.TRUSTED;
+        if (indexOf(chain, root) < 0) return Status.CHANGED;
+        if (lastSeenId != null && presented.id <= lastSeenId) return Status.CHANGED;
+        return Status.TRUSTED;
+    }
+
+    /**
+     * This account's root identity key from the chain the server serves for it, or null when the chain does not
+     * verify or does not start at a key this device holds under that id. The links tie every later key to the
+     * first, and the first must be the device's own, so the server cannot put another root in front of the
+     * account's keys to make the safety number lie.
+     */
+    public static byte[] ownRoot(List<Entry> ownChain, byte[] heldPublicKeyOfFirst) {
+        if (ownChain.isEmpty() || !verify(ownChain)) return null;
+        Entry first = ownChain.get(0);
+        if (heldPublicKeyOfFirst == null || !Arrays.equals(first.publicKey, heldPublicKeyOfFirst)) return null;
+        return first.publicKey;
     }
 
     /**

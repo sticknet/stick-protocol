@@ -41,6 +41,8 @@ public class IdentityDatabase extends Database {
     static final String ROOT_KEY             = "root_key";
     /** A key that arrived in a message and differs from the last seen one, not yet checked against the chain. */
     static final String PENDING_KEY          = "pending_key";
+    /** The server's id of the key last seen, once a chain named it; null when it was only met in a message. */
+    static final String KEY_ID               = "key_id";
 
     public static final String CREATE_TABLE = "CREATE TABLE " + TABLE_NAME +
             " (" + ID + " INTEGER PRIMARY KEY, " +
@@ -51,7 +53,8 @@ public class IdentityDatabase extends Database {
             VERIFIED + " INTEGER DEFAULT 0, " +
             NONBLOCKING_APPROVAL + " INTEGER DEFAULT 0, " +
             ROOT_KEY + " TEXT, " +
-            PENDING_KEY + " TEXT);";
+            PENDING_KEY + " TEXT, " +
+            KEY_ID + " INTEGER);";
 
     public static final String DROP_TABLE = "DROP TABLE " + TABLE_NAME + ";";
 
@@ -103,13 +106,14 @@ public class IdentityDatabase extends Database {
      * Pins a contact: `rootKey` is what every later key must chain to, `lastSeen` the key in use now. Used on first
      * contact and when the user accepts a changed identity. Clears any pending key.
      */
-    public void pinIdentity(@NonNull RecipientId recipientId, @NonNull IdentityKey rootKey, @NonNull IdentityKey lastSeen, VerifiedStatus verifiedStatus) {
+    public void pinIdentity(@NonNull RecipientId recipientId, @NonNull IdentityKey rootKey, @NonNull IdentityKey lastSeen, @Nullable Integer lastSeenId, VerifiedStatus verifiedStatus) {
         SQLiteDatabase database = databaseHelper.fetchWritableDatabase();
         ContentValues values = new ContentValues();
         values.put(RECIPIENT_ID, recipientId.serialize());
         values.put(IDENTITY_KEY, Base64.encodeBytes(lastSeen.serialize()));
         values.put(ROOT_KEY, Base64.encodeBytes(rootKey.serialize()));
         values.putNull(PENDING_KEY);
+        if (lastSeenId == null) values.putNull(KEY_ID); else values.put(KEY_ID, lastSeenId);
         values.put(TIMESTAMP, System.currentTimeMillis());
         values.put(VERIFIED, verifiedStatus.toInt());
         values.put(NONBLOCKING_APPROVAL, 0);
@@ -118,10 +122,11 @@ public class IdentityDatabase extends Database {
     }
 
     /** Records that the contact's current key is `lastSeen`, a key that chains to the root. Clears any pending key. */
-    public void updateLastSeen(@NonNull RecipientId recipientId, @NonNull IdentityKey lastSeen) {
+    public void updateLastSeen(@NonNull RecipientId recipientId, @NonNull IdentityKey lastSeen, int lastSeenId) {
         SQLiteDatabase database = databaseHelper.fetchWritableDatabase();
         ContentValues values = new ContentValues();
         values.put(IDENTITY_KEY, Base64.encodeBytes(lastSeen.serialize()));
+        values.put(KEY_ID, lastSeenId);
         values.putNull(PENDING_KEY);
         values.put(TIMESTAMP, System.currentTimeMillis());
         database.update(TABLE_NAME, values, RECIPIENT_ID + " = ?", new String[]{recipientId.serialize()});
@@ -179,8 +184,10 @@ public class IdentityDatabase extends Database {
         // A row from before 1.4.0 has no root: the key on record is the one trusted so far.
         IdentityKey root                = rootSerialized == null ? identity : new IdentityKey(Base64.decode(rootSerialized), 0);
         IdentityKey pending             = pendingSerialized == null ? null : new IdentityKey(Base64.decode(pendingSerialized), 0);
+        int         keyIdColumn         = cursor.getColumnIndexOrThrow(KEY_ID);
+        Integer     keyId               = cursor.isNull(keyIdColumn) ? null : cursor.getInt(keyIdColumn);
 
-        return new IdentityRecord(RecipientId.from(recipientId), identity, VerifiedStatus.forState(verifiedStatus), firstUse, timestamp, nonblockingApproval, root, pending);
+        return new IdentityRecord(RecipientId.from(recipientId), identity, VerifiedStatus.forState(verifiedStatus), firstUse, timestamp, nonblockingApproval, root, pending, keyId);
     }
 
     private void saveIdentityInternal(@NonNull RecipientId recipientId, IdentityKey identityKey, VerifiedStatus verifiedStatus,
@@ -198,11 +205,12 @@ public class IdentityDatabase extends Database {
         contentValues.put(FIRST_USE, firstUse ? 1 : 0);
         contentValues.put(ROOT_KEY, identityKeyString);  // a key saved this way is its own root
         contentValues.putNull(PENDING_KEY);
+        contentValues.putNull(KEY_ID);
 
         database.replace(TABLE_NAME, null, contentValues);
 
         EventBus.getDefault().post(new IdentityRecord(recipientId, identityKey, verifiedStatus,
-                firstUse, timestamp, nonBlockingApproval, identityKey, null));
+                firstUse, timestamp, nonBlockingApproval, identityKey, null, null));
     }
 
     public static class IdentityRecord {
@@ -215,11 +223,12 @@ public class IdentityDatabase extends Database {
         private final boolean        nonblockingApproval;
         private final IdentityKey    rootKey;
         private final IdentityKey    pendingKey;
+        private final Integer        keyId;
 
         private IdentityRecord(@NonNull RecipientId recipientId,
                                IdentityKey identitykey, VerifiedStatus verifiedStatus,
                                boolean firstUse, long timestamp, boolean nonblockingApproval,
-                               IdentityKey rootKey, @Nullable IdentityKey pendingKey)
+                               IdentityKey rootKey, @Nullable IdentityKey pendingKey, @Nullable Integer keyId)
         {
             this.recipientId         = recipientId;
             this.identitykey         = identitykey;
@@ -229,6 +238,12 @@ public class IdentityDatabase extends Database {
             this.nonblockingApproval = nonblockingApproval;
             this.rootKey             = rootKey;
             this.pendingKey          = pendingKey;
+            this.keyId               = keyId;
+        }
+
+        /** The server's id of the key last seen, or null when no chain has named it yet. */
+        public @Nullable Integer getKeyId() {
+            return keyId;
         }
 
         /** The key last seen in use, which every chain the contact presents must end at or extend. */

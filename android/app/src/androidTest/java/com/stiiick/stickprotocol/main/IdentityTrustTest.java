@@ -192,26 +192,40 @@ public class IdentityTrustTest {
         List<IdentityChain.Entry> full = Arrays.asList(e0, e1, e2);
 
         assertTrue(IdentityChain.verify(full));
-        assertEquals(IdentityChain.Status.PINNED, IdentityChain.evaluate(null, null, null, Arrays.asList(e0)));
-        assertEquals("unchanged key", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e0)));
-        assertEquals("two rotations since the key was pinned", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p0, null, full));
-        assertEquals("pinned at a later key than the root", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p1, null, full));
-        assertEquals("a rotation whose key already arrived in a message", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p1, p2, full));
-        assertEquals("a chain that no longer reaches the root nor the key last seen", IdentityChain.Status.CHANGED, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e2)));
-        assertEquals("a chain served from the key last seen is enough", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p1, null, Arrays.asList(e1, e2)));
-        assertEquals("another account's chain", IdentityChain.Status.CHANGED, IdentityChain.evaluate(p0, p0, null, Arrays.asList(link(1, stranger, null, null, "1"))));
+        assertEquals(IdentityChain.Status.PINNED, IdentityChain.evaluate(null, null, null, null, Arrays.asList(e0)));
+        assertEquals("unchanged key", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p0, 1, null, Arrays.asList(e0)));
+        assertEquals("two rotations since the key was pinned", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p0, 1, null, full));
+        assertEquals("pinned at a later key than the root", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p1, 2, null, full));
+        assertEquals("a rotation whose key already arrived in a message", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p1, 2, p2, full));
+        assertEquals("a chain that no longer reaches the root nor the key last seen", IdentityChain.Status.CHANGED, IdentityChain.evaluate(p0, p0, 1, null, Arrays.asList(e2)));
+        assertEquals("a chain served from the key last seen is enough", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p1, 2, null, Arrays.asList(e1, e2)));
+        assertEquals("another account's chain", IdentityChain.Status.CHANGED, IdentityChain.evaluate(p0, p0, 1, null, Arrays.asList(link(1, stranger, null, null, "1"))));
         assertEquals("a key used in a message that the chain does not list", IdentityChain.Status.CHANGED,
-                IdentityChain.evaluate(p0, p0, new IdentityKey(stranger.getPublicKey()).serialize(), full));
+                IdentityChain.evaluate(p0, p0, 1, new IdentityKey(stranger.getPublicKey()).serialize(), full));
+
+        // A chain ending at the key in use is trusted as it is, whatever its history says: the key is already
+        // trusted, and a damaged signature in the server's copy must not alarm about an unchanged contact.
+        IdentityChain.Entry wrongSigner = link(3, k2, 2, stranger, "1700000002000");
+        assertEquals(IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p2, 3, null, Arrays.asList(e0, e1, wrongSigner)));
+        assertEquals("but a pending key needs the links to be judged", IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p2, 3, p1, Arrays.asList(e0, e1, wrongSigner)));
+        // A chain from the root that bypasses the key in use (another device rotated from an earlier key) is a
+        // rotation only forward in key id; one ending at a lower id points back to a retired key.
+        ECKeyPair branch = Curve.generateKeyPair();
+        IdentityChain.Entry forward = link(4, branch, 1, k0, "1700000003000"), backward = link(1, branch, 1, k0, "1700000003000");
+        assertEquals(IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p1, 2, null, Arrays.asList(e0, forward)));
+        assertEquals("a key id not above the one in use", IdentityChain.Status.CHANGED, IdentityChain.evaluate(p0, p1, 2, null, Arrays.asList(e0, backward)));
+        assertEquals("a rollback: the chain stops before the key in use", IdentityChain.Status.CHANGED, IdentityChain.evaluate(p0, p2, 3, null, Arrays.asList(e0, e1)));
+        assertEquals("with the id unknown (pinned from a message) a branch from the root is accepted", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p1, null, null, Arrays.asList(e0, backward)));
 
         // Links that do not verify make the whole chain invalid: a wrong signer, a tampered key, a broken predecessor.
-        IdentityChain.Entry wrongSigner = link(3, k2, 2, stranger, "1700000002000");
-        assertEquals(IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e0, e1, wrongSigner)));
+        assertEquals(IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, 1, null, Arrays.asList(e0, e1, wrongSigner)));
+        assertEquals("a new contact's chain must verify to be pinned", IdentityChain.Status.INVALID, IdentityChain.evaluate(null, null, null, null, Arrays.asList(e0, e1, wrongSigner)));
         byte[] tampered = p2.clone(); tampered[5] ^= 1;
-        assertEquals(IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e0, e1, new IdentityChain.Entry(3, tampered, 2, e2.signature, e2.timestamp))));
-        assertEquals("predecessor id does not match", IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e0, link(2, k1, 7, k0, "1700000001000"))));
-        assertEquals("a changed timestamp breaks the signature", IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e0, new IdentityChain.Entry(2, p1, 1, e1.signature, "1700000001001"))));
-        assertEquals("missing signature", IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, null, Arrays.asList(e0, new IdentityChain.Entry(2, p1, 1, null, e1.timestamp))));
-        assertEquals(IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, null, new ArrayList<>()));
+        assertEquals(IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, 1, null, Arrays.asList(e0, e1, new IdentityChain.Entry(3, tampered, 2, e2.signature, e2.timestamp))));
+        assertEquals("predecessor id does not match", IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, 1, null, Arrays.asList(e0, link(2, k1, 7, k0, "1700000001000"))));
+        assertEquals("a changed timestamp breaks the signature", IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, 1, null, Arrays.asList(e0, new IdentityChain.Entry(2, p1, 1, e1.signature, "1700000001001"))));
+        assertEquals("missing signature", IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, 1, null, Arrays.asList(e0, new IdentityChain.Entry(2, p1, 1, null, e1.timestamp))));
+        assertEquals(IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p0, 1, null, new ArrayList<>()));
 
         // Parsing: both spellings of the predecessor, a numeric timestamp, and refusal of a key of the wrong length.
         List<IdentityChain.Entry> parsed = IdentityChain.parse(json(full));
@@ -290,14 +304,31 @@ public class IdentityTrustTest {
         JSONObject trusted = stickProtocol.trustedIdentity(PEER);
         assertEquals(Base64.encodeBytes(e0.publicKey), trusted.getString("root"));
         assertEquals("the key in use moved to the chain's end", Base64.encodeBytes(e1.publicKey), trusted.getString("lastSeen"));
-        // The root stays the anchor of the safety number, so the number does not change with the rotation.
-        String before = stickProtocol.safetyNumber(Base64.encodeBytes(e0.publicKey), PEER);
-        assertEquals(60, before.length());
-        assertTrue(before.matches("[0-9]{60}"));
-        assertEquals(before, stickProtocol.safetyNumber(Base64.encodeBytes(e0.publicKey), PEER));
-        assertEquals("the same number from the other side", before, IdentityChain.safetyNumber(e0.publicKey, PEER, e0.publicKey, USER));
-        assertNotEquals(before, IdentityChain.safetyNumber(e1.publicKey, PEER, e0.publicKey, USER));
-        assertNull(stickProtocol.safetyNumber(Base64.encodeBytes(e0.publicKey), "00000000-0000-4000-8000-000000000000"));
+        // The safety number: this account's own chain, as the server serves it, must start at a key this device
+        // holds under that id, else the server could put a root of its choosing in front of the account's keys.
+        int ownId = Preferences.getActiveIdentityKeyId(context);
+        byte[] ownPublic = IdentityKeyUtil.getIdentityKeyPair(context, ownId).getPublicKey().serialize();
+        JSONArray ownChain = json(Arrays.asList(new IdentityChain.Entry(ownId, ownPublic, null, null, "1")));
+        String number = stickProtocol.safetyNumber(ownChain, PEER);
+        assertEquals(60, number.length());
+        assertTrue(number.matches("[0-9]{60}"));
+        assertEquals("the root stays the anchor, so a rotation does not change it", number, stickProtocol.safetyNumber(ownChain, PEER));
+        assertEquals("the same number from the other side", number, IdentityChain.safetyNumber(e0.publicKey, PEER, ownPublic, USER));
+        assertNotEquals(number, IdentityChain.safetyNumber(e1.publicKey, PEER, ownPublic, USER));
+        // The device's rotation extends its own chain: still the same root, still the same number.
+        JSONObject rotation = stickProtocol.refreshIdentityKey(0);
+        assertTrue(stickProtocol.commitIdentityKeyRotation());
+        JSONArray ownChainAfter = json(Arrays.asList(new IdentityChain.Entry(ownId, ownPublic, null, null, "1"),
+                new IdentityChain.Entry(rotation.getInt("id"), Base64.decode(rotation.getString("public")), ownId, Base64.decode(rotation.getString("signature")), rotation.getString("timestamp"))));
+        assertEquals(number, stickProtocol.safetyNumber(ownChainAfter, PEER));
+        // A foreign root in front of the device's key, signed by that root: refused, the device does not hold it.
+        ECKeyPair foreign = Curve.generateKeyPair();
+        IdentityChain.Entry foreignRoot = link(1, foreign, null, null, "1");
+        byte[] forged = IdentityChain.sign(foreign.getPrivateKey(), ownId + 7, ownPublic, "2");
+        assertNull(stickProtocol.safetyNumber(json(Arrays.asList(foreignRoot, new IdentityChain.Entry(ownId + 7, ownPublic, 1, forged, "2"))), PEER));
+        assertNull("a key the device holds under another id", stickProtocol.safetyNumber(json(Arrays.asList(new IdentityChain.Entry(ownId + 1, ownPublic, null, null, "1"))), PEER));
+        assertNull(stickProtocol.safetyNumber(ownChain, "00000000-0000-4000-8000-000000000000"));
+        assertNull(stickProtocol.safetyNumber(new JSONArray(), PEER));
     }
 
     @Test

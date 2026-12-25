@@ -40,8 +40,8 @@ export type StickProtocol = {
     acceptIdentity: (userId: string, chain: IdentityChainEntry[]) => Promise<boolean>;
     /** Contacts whose messages arrived under a key other than the one in use, not yet judged against the chain. */
     pendingIdentityChanges: () => Promise<Array<{ userId: string; key: string }>>;
-    /** The 60-digit safety number with `userId`, from this account's root (base64) and the contact's pinned root; null when not pinned. */
-    safetyNumber?: (myRootPublic: string, userId: string) => Promise<string | null>;
+    /** The 60-digit safety number with `userId`, from the root of this account's own chain (verified against the device's keys) and the contact's pinned root; null when either is missing. */
+    safetyNumber?: (ownChain: IdentityChainEntry[], userId: string) => Promise<string | null>;
     initStandardGroupSession: (oneTimeId: string, stickId: string, senderKey: string, identityKeyId?: number | null) => Promise<void>;
     /** The identity public key (base64) of the other side of the pairwise session with `oneTimeId`, or null when there is none. */
     getRemoteIdentityKey?: (oneTimeId: string) => Promise<string | null>;
@@ -252,12 +252,17 @@ export default class StickProtocolHandlers {
      * the operation is refused with `IdentityChangedError`. Pinned and trusted outcomes are silent. The record is
      * updated in every mode, so a later switch to enforce judges against what the device has seen.
      */
-    private async checkIdentity(memberId: string, chain: IdentityChainEntry[], oneTimeId?: string) {
+    private async checkIdentity(memberId: string, bundle: Record<string, any>, oneTimeId?: string) {
         if (memberId === this.userId) return;
+        // The chain must end at the key the session is about to be built against: a chain that vouches for some
+        // other key says nothing about this bundle, and is treated as no chain at all.
+        const chain = chainOf(bundle);
+        const end = chain[chain.length - 1];
+        const endsAtBundleKey = isObject(end) && end.public === bundle.identityKey;
         // A standard session is addressed by the one-time id: that record is judged and pinned with the same
         // chain, so a message under another key is judged against the user's identity, not met as a first contact.
         for (const address of oneTimeId ? [memberId, oneTimeId] : [memberId]) {
-            const status = await this.StickProtocol.trustIdentity(address, chain);
+            const status: IdentityStatus = endsAtBundleKey ? await this.StickProtocol.trustIdentity(address, chain) : 'invalid';
             if (status === 'pinned' || status === 'trusted') continue;
             if (this.identityMode === 'off') return;
             this.onIdentityChanged?.(memberId, status);
@@ -306,12 +311,15 @@ export default class StickProtocolHandlers {
         return this.StickProtocol.acceptIdentity(userId, chain);
     }
 
-    /** The 60-digit safety number with `userId`, or null when the contact is not pinned yet or the library has no `safetyNumber`. */
+    /**
+     * The 60-digit safety number with `userId`, or null when the contact is not pinned yet, the library has no
+     * `safetyNumber`, or this account's own chain as the server serves it does not start at a key the device holds.
+     */
     async safetyNumber(userId: string): Promise<string | null> {
         if (!this.StickProtocol.safetyNumber) return null;
         const own = await this.fetchIdentityKeyChain(this.userId);
         if (own.length === 0) return null;
-        return this.StickProtocol.safetyNumber(own[0].public, userId);
+        return this.StickProtocol.safetyNumber(own, userId);
     }
 
     private get(path: string, params: Record<string, any>) {
@@ -410,7 +418,7 @@ export default class StickProtocolHandlers {
 
         for (const memberId of members) {
             const bundle = expectBundle('fetch-pkbs', bundles[memberId], `bundles.${memberId}`);
-            await this.checkIdentity(memberId, chainOf(bundle));
+            await this.checkIdentity(memberId, bundle);
             await this.StickProtocol.initPairwiseSession(bundle);
             const preKeyId = bundle.preKeyId;
             const identityKeyId = bundle.identityKeyId;
@@ -524,7 +532,7 @@ export default class StickProtocolHandlers {
         if (!exists) {
             const { data } = await this.get('/api/fetch-pkb/', { id: userId, isSticky: false });
             const pkb = expectBundle('fetch-pkb', data, 'response');
-            await this.checkIdentity(userId, chainOf(pkb), oneTimeId);
+            await this.checkIdentity(userId, pkb, oneTimeId);
             pkb.userId = oneTimeId;
             await this.StickProtocol.initPairwiseSession(pkb);
         }
@@ -554,7 +562,7 @@ export default class StickProtocolHandlers {
 
         const { data } = await this.get('/api/fetch-pkb/', { id: memberId, isSticky: true, stickId });
         const pkb = expectBundle('fetch-pkb', data, 'response');
-        await this.checkIdentity(memberId, chainOf(pkb));
+        await this.checkIdentity(memberId, pkb);
         await this.StickProtocol.initPairwiseSession(pkb);
         const { preKeyId, identityKeyId } = pkb;
         const key = expectString('getSenderKey', await this.StickProtocol.getSenderKey(this.userId, memberId, stickId, true), 'sender key');

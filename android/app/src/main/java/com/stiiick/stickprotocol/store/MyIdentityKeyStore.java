@@ -105,7 +105,7 @@ public class MyIdentityKeyStore implements IdentityKeyStore {
 
             if (!identityRecord.isPresent()) {
                 Log.d("NEW", "Saving new identity...");
-                identityDatabase.pinIdentity(recipient.getId(), identityKey, identityKey, VerifiedStatus.DEFAULT);
+                identityDatabase.pinIdentity(recipient.getId(), identityKey, identityKey, null, VerifiedStatus.DEFAULT);
                 return false;
             }
             IdentityDatabase.IdentityRecord record = identityRecord.get();

@@ -65,6 +65,7 @@ public class SQLCipherOpenHelper extends SQLiteOpenHelper {
     private static void migrateToVersion3(SQLiteDatabase db) {
         db.execSQL("ALTER TABLE " + IdentityDatabase.TABLE_NAME + " ADD COLUMN " + IdentityDatabase.ROOT_KEY + " TEXT;");
         db.execSQL("ALTER TABLE " + IdentityDatabase.TABLE_NAME + " ADD COLUMN " + IdentityDatabase.PENDING_KEY + " TEXT;");
+        db.execSQL("ALTER TABLE " + IdentityDatabase.TABLE_NAME + " ADD COLUMN " + IdentityDatabase.KEY_ID + " INTEGER;");
         db.execSQL("UPDATE " + IdentityDatabase.TABLE_NAME + " SET " + IdentityDatabase.ROOT_KEY + " = " + IdentityDatabase.IDENTITY_KEY + ";");
     }
 

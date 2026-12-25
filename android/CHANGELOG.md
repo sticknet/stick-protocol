@@ -13,13 +13,15 @@ Added
   so peers that pinned the old key accept the rotation by checking the chain the server serves.
 - `trustIdentity(userId, chain)` judges a contact's identity key chain (a bundle's `identityKeyChain`, or the
   answer of `fetch-ik-chain`) against what the device trusts and records the outcome: `pinned` on first contact,
-  `trusted` when the chain ends at the key in use or extends it through valid links from the pinned root,
-  `changed` when it reaches neither, `invalid` when it is malformed. `acceptIdentity(userId, chain)` makes the
+  `trusted` when the chain ends at the key in use, or extends it through valid links, or verifies from the pinned
+  root to a key id above the one in use (another device rotated from an earlier key), `changed` when it reaches
+  neither or points back to a retired key, `invalid` when it is malformed. `acceptIdentity(userId, chain)` makes the
   chain's start the contact's new root after the user accepted a change. `pendingIdentityChanges()` lists the
   contacts whose messages arrived under a key other than the one on record, for the handlers to judge against the
   fetched chain. `trustedIdentity(userId)`, `setIdentityVerified(userId, verified)` and
-  `safetyNumber(myRootPublic, userId)` (60 digits from the two root keys and user ids, the same on both sides and
-  unchanged by rotations) back a safety-number screen.
+  `safetyNumber(ownChain, userId)` (60 digits from the two root keys and user ids, the same on both sides and
+  unchanged by rotations; the own root is taken from the account's served chain only when it verifies and starts
+  at a key the device holds) back a safety-number screen.
 - The identities table (database version 3) keeps the root key the contact was first met with and a pending key
   beside the key last seen; existing rows become their own root.
 

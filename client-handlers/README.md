@@ -91,8 +91,9 @@ chain with each bundle (`identityKeyChain`) and on request (`fetch-ik-chain/`). 
 record and makes the decision (`trustIdentity`); the handlers decide where to ask and what to do with the answer:
 
 - Before a session is built from a bundle (`uploadSenderKeys`, `uploadPendingKey`, `checkPairwiseSession`), the
-  bundle's chain is judged for its user. A standard session, addressed by the member's one-time id, is pinned
-  under that address too, so a message under another key is judged against the user's identity.
+  bundle's chain is judged for its user; a chain that does not end at the bundle's own identity key is treated as
+  no chain (`invalid`). A standard session, addressed by the member's one-time id, is pinned under that address
+  too, so a message under another key is judged against the user's identity.
 - A message that arrives under a key other than the one on record is decrypted and the key recorded as pending;
   after a sender key is installed (`canDecrypt`) or standard keys are exchanged (`checkStandardSessionKeys`) the
   handlers fetch each pending contact's chain and let the library judge it (`resolvePendingIdentityChanges`,
@@ -103,10 +104,12 @@ The outcome `changed` (the chain does not reach the key the device trusts: a rei
 an older release, or an attack) and `invalid` (a chain that does not verify) follow the identity mode the server
 serves (`identityMode` in `get-app-settings`, `warn` at release): `off` accepts silently, `warn` calls
 `onIdentityChanged(userId, status)` and continues, `enforce` calls it and refuses the operation with
-`IdentityChangedError`. The record is updated in every mode, so a later switch to `enforce` judges against what the
-device has seen. When the user accepts a change, `acceptIdentity(userId)` makes the chain's start the contact's new
-root; `safetyNumber(userId)` gives the 60 digits a safety-number screen shows, the same on both sides and unchanged
-by rotations.
+`IdentityChangedError`. `enforce` refuses the operations that build a session towards the contact (sending); a
+message that already arrived under a changed key is decrypted and reported, as in Signal. The record is updated in
+every mode, so a later switch to `enforce` judges against what the device has seen. When the user accepts a change,
+`acceptIdentity(userId)` makes the chain's start the contact's new root; `safetyNumber(userId)` gives the 60 digits
+a safety-number screen shows, the same on both sides and unchanged by rotations (the own half comes from the
+account's chain as the server serves it, which the library accepts only when it starts at a key the device holds).
 
 ## Pending sender keys
 

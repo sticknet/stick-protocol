@@ -415,6 +415,14 @@ test('an identity change is reported in mode warn, refused in mode enforce and s
     assert.deepEqual(reported, [`${OTHER}:invalid`]);
     sph.setIdentityMode('enforce');
     await assert.rejects(sph.uploadPendingKey(OTHER, STICK_ID, 'user'), IdentityChangedError);
+    // A chain that does not end at the bundle's identity key vouches for nothing: invalid, without asking the library.
+    const mismatched: string[] = [];
+    const lib = fakeProtocol();
+    const mismatch = fakeAxios({ '/api/fetch-pkb/': () => ({ ...chainBundle('K7'), identityKey: 'K9' }), '/api/upload-sk/': () => ({}) });
+    await handlers(mismatch, lib, { onIdentityChanged: (u: string, s: string) => mismatched.push(`${u}:${s}`) }).uploadPendingKey(OTHER, STICK_ID, 'user');
+    assert.deepEqual(mismatched, [`${OTHER}:invalid`]);
+    assert.deepEqual(lib.log, ['initPairwiseSession']);
+    await assert.rejects(handlers(mismatch, fakeProtocol(), { identityMode: 'enforce' }).uploadPendingKey(OTHER, STICK_ID, 'user'), IdentityChangedError);
     // Own bundles are never judged.
     const own = fakeProtocol({ trustIdentity: async () => 'changed' });
     await handlers(fakeAxios({ '/api/fetch-pkb/': () => chainBundle('K7'), '/api/upload-sk/': () => ({}) }), own, { identityMode: 'enforce' }).uploadPendingKey(USER, STICK_ID, 'user');
@@ -454,12 +462,12 @@ test('keys that arrived in messages are judged against the fetched chain after a
     await assert.rejects(handlers(fakeAxios({ '/api/fetch-ik-chain/': () => ({ chain: 'nope' }) }), protocol).fetchIdentityKeyChain(OTHER), StickProtocolHandlersError);
 });
 
-test('the safety number uses the start of this account\'s own chain', async () => {
-    const protocol = fakeProtocol({ safetyNumber: async (myRoot: string, userId: string) => `${myRoot}/${userId}` });
+test('the safety number hands this account\'s own chain to the library, which checks it against the device\'s keys', async () => {
+    const protocol = fakeProtocol({ safetyNumber: async (own: any[], userId: string) => `${own.map((e) => e.public).join('>')}/${userId}` });
     const axios = fakeAxios({ '/api/fetch-ik-chain/': (call) => ({ chain: [
         { id: 1, public: `root-${call.config.params.id}`, prevKeyId: null, signature: null, timestamp: '1' },
         { id: 2, public: 'later', prevKeyId: 1, signature: 's', timestamp: '2' },
     ] }) });
-    assert.equal(await handlers(axios, protocol).safetyNumber(OTHER), `root-${USER}/${OTHER}`);
+    assert.equal(await handlers(axios, protocol).safetyNumber(OTHER), `root-${USER}>later/${OTHER}`);
     assert.equal(await handlers(axios, fakeProtocol()).safetyNumber(OTHER), null, 'a library without safetyNumber');
 });

@@ -1402,13 +1402,13 @@ public class StickProtocol {
             byte[] root = record == null ? null : record.getRootKey().serialize();
             byte[] lastSeen = record == null ? null : record.getIdentityKey().serialize();
             byte[] pending = record == null || record.getPendingKey() == null ? null : record.getPendingKey().serialize();
-            IdentityChain.Status status = IdentityChain.evaluate(root, lastSeen, pending, entries);
+            IdentityChain.Status status = IdentityChain.evaluate(root, lastSeen, record == null ? null : record.getKeyId(), pending, entries);
             IdentityChain.Entry last = entries.isEmpty() ? null : entries.get(entries.size() - 1);
             if (status == IdentityChain.Status.PINNED) {
-                database.pinIdentity(recipientId, new IdentityKey(entries.get(0).publicKey, 0), new IdentityKey(last.publicKey, 0), IdentityDatabase.VerifiedStatus.DEFAULT);
+                database.pinIdentity(recipientId, new IdentityKey(entries.get(0).publicKey, 0), new IdentityKey(last.publicKey, 0), last.id, IdentityDatabase.VerifiedStatus.DEFAULT);
             } else if (status == IdentityChain.Status.TRUSTED) {
-                if (!Arrays.equals(last.publicKey, lastSeen) || record.getPendingKey() != null) {
-                    database.updateLastSeen(recipientId, new IdentityKey(last.publicKey, 0));
+                if (!Arrays.equals(last.publicKey, lastSeen) || record.getPendingKey() != null || record.getKeyId() == null) {
+                    database.updateLastSeen(recipientId, new IdentityKey(last.publicKey, 0), last.id);
                 }
             }
             return status.wire();
@@ -1427,8 +1427,8 @@ public class StickProtocol {
             List<IdentityChain.Entry> entries = IdentityChain.parse(chain);
             if (!IdentityChain.verify(entries)) return false;
             IdentityKey root = new IdentityKey(entries.get(0).publicKey, 0);
-            IdentityKey lastSeen = new IdentityKey(entries.get(entries.size() - 1).publicKey, 0);
-            DatabaseFactory.getIdentityDatabase(context).pinIdentity(Recipient.external(context, userId).getId(), root, lastSeen, IdentityDatabase.VerifiedStatus.DEFAULT);
+            IdentityChain.Entry last = entries.get(entries.size() - 1);
+            DatabaseFactory.getIdentityDatabase(context).pinIdentity(Recipient.external(context, userId).getId(), root, new IdentityKey(last.publicKey, 0), last.id, IdentityDatabase.VerifiedStatus.DEFAULT);
             return true;
         } catch (Exception e) {
             Log.e(TAG, "acceptIdentity: chain refused", e);
@@ -1474,15 +1474,27 @@ public class StickProtocol {
     }
 
     /**
-     * The safety number between this account and `userId`: this account's root identity key (`myRootPublic`, the
-     * start of the chain the server serves for this account, base64) and the contact's pinned root, each reduced
-     * to 30 digits and joined in lexical order (`IdentityChain.safetyNumber`). Null when the contact is not pinned.
+     * The safety number between this account and `userId`: this account's root identity key and the contact's
+     * pinned root, each reduced to 30 digits and joined in lexical order (`IdentityChain.safetyNumber`). The own
+     * root is the start of `ownChain`, the chain the server serves for this account, accepted only when the chain
+     * verifies and starts at a key this device holds under that id (`IdentityChain.ownRoot`), so the server cannot
+     * put another root in front of the account's keys. Null when the contact is not pinned or the own chain is
+     * not this device's.
      */
-    public String safetyNumber(String myRootPublic, String userId) throws IOException {
-        IdentityDatabase.IdentityRecord record = identityRecordOf(userId);
-        if (record == null) return null;
-        String myUserId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
-        return IdentityChain.safetyNumber(Base64.decode(myRootPublic), myUserId, record.getRootKey().serialize(), userId);
+    public String safetyNumber(JSONArray ownChain, String userId) {
+        try {
+            IdentityDatabase.IdentityRecord record = identityRecordOf(userId);
+            if (record == null) return null;
+            List<IdentityChain.Entry> own = IdentityChain.parse(ownChain);
+            IdentityKeyPair held = own.isEmpty() ? null : IdentityKeyUtil.getIdentityKeyPair(context, own.get(0).id);
+            byte[] myRoot = IdentityChain.ownRoot(own, held == null ? null : held.getPublicKey().serialize());
+            if (myRoot == null) return null;
+            String myUserId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
+            return IdentityChain.safetyNumber(myRoot, myUserId, record.getRootKey().serialize(), userId);
+        } catch (Exception e) {
+            Log.e(TAG, "safetyNumber: own chain refused", e);
+            return null;
+        }
     }
 
     /****************************** END OF IDENTITY TRUST METHODS ******************************/
