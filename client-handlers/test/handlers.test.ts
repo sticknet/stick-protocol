@@ -283,17 +283,22 @@ test('a standard sender key is uploaded with the identity key the session was bu
     const protocol = fakeProtocol({
         pairwiseSessionExists: async () => true,
         sessionExists: async () => true,
-        getRemoteIdentityKey: async (oneTimeId: string) => (oneTimeId === 'otid-b' ? 'BQ==' : null),
+        getRemoteIdentityKey: async (oneTimeId: string) => {
+            if (oneTimeId === 'otid-b') return 'BQ==';
+            if (oneTimeId === 'otid-c') return null;
+            throw new Error('native failure');
+        },
     });
     const axios = fakeAxios({
         '/api/fetch-uploaded-sks/': () => ({ members: {} }),
         '/api/upload-standard-sks/': () => ({}),
     });
     const sph = handlers(axios, protocol);
-    await sph.checkStandardSessionKeys('g1', 'g1', [{ id: 'b', oneTimeId: 'otid-b' }, { id: 'c', oneTimeId: 'otid-c' }]);
+    await sph.checkStandardSessionKeys('g1', 'g1', [{ id: 'b', oneTimeId: 'otid-b' }, { id: 'c', oneTimeId: 'otid-c' }, { id: 'd', oneTimeId: 'otid-d' }]);
     const upload = axios.calls.find((c) => c.url.endsWith('/api/upload-standard-sks/'))!;
     assert.deepEqual(upload.body.keysToUpload['otid-b'], { key: 'sender-key-cipher', identityKeyPublic: 'BQ==' });
     assert.equal(upload.body.keysToUpload['otid-c'], 'sender-key-cipher', 'no session record to read: the bare key, as before');
+    assert.equal(upload.body.keysToUpload['otid-d'], 'sender-key-cipher', 'a failing lookup does not stop the upload');
 });
 
 test('a fetched standard sender key is opened with the identity key the server names, or the active one', async () => {

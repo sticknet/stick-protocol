@@ -470,7 +470,11 @@ export default class StickProtocolHandlers {
     private async standardKeyUpload(oneTimeId: string, stickId: string): Promise<string | { key: string; identityKeyPublic: string }> {
         // The native library answers null when it could not encrypt the key to the member.
         const key = expectString('getSenderKey', await this.StickProtocol.getSenderKey(this.userOneTimeId, oneTimeId, stickId, false), 'sender key');
-        const identityKeyPublic = this.StickProtocol.getRemoteIdentityKey ? await this.StickProtocol.getRemoteIdentityKey(oneTimeId) : null;
+        let identityKeyPublic: unknown = null;
+        if (this.StickProtocol.getRemoteIdentityKey) {
+            // A failure to read the session record must not stop the upload: the bare key is what was always sent.
+            try { identityKeyPublic = await this.StickProtocol.getRemoteIdentityKey(oneTimeId); } catch { identityKeyPublic = null; }
+        }
         return typeof identityKeyPublic === 'string' && identityKeyPublic ? { key, identityKeyPublic } : key;
     }
 
