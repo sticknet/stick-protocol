@@ -294,15 +294,20 @@ public class KeyBackupTest {
         byte[] secret = "vault secret".getBytes(StandardCharsets.UTF_8);
         HashMap<String, String> v1Data = stickProtocol.pbEncrypt(secret, current);
         HashMap<String, String> v2Data = stickProtocol.encryptData(secret, "vault");
-        HashMap<String, String> movedV1 = stickProtocol.reEncryptData(v1Data.get("cipher"), v1Data.get("salt"), "vault", next);
-        HashMap<String, String> movedV2 = stickProtocol.reEncryptData(v2Data.get("cipher"), v2Data.get("salt"), "vault", next);
+        HashMap<String, String> movedV1 = stickProtocol.reEncryptData(v1Data.get("cipher"), v1Data.get("salt"), "vault", current, next);
+        HashMap<String, String> movedV2 = stickProtocol.reEncryptData(v2Data.get("cipher"), v2Data.get("salt"), "vault", current, next);
         assertEquals(newSalt, movedV1.get("salt"));
         assertEquals(newSalt, movedV2.get("salt"));
         assertArrayEquals(secret, KeyBackup.open(kek, b64(movedV1.get("cipher")), KeyBackup.dataAad(userId, "vault")));
         assertArrayEquals(secret, KeyBackup.open(kek, b64(movedV2.get("cipher")), KeyBackup.dataAad(userId, "vault")));
         try {
-            stickProtocol.reEncryptData(v2Data.get("cipher"), v2Data.get("salt"), "note", next);
+            stickProtocol.reEncryptData(v2Data.get("cipher"), v2Data.get("salt"), "note", current, next);
             fail("re-sealed data under another purpose");
+        } catch (Exception expected) {
+        }
+        try {
+            stickProtocol.reEncryptData(v2Data.get("cipher"), v2Data.get("salt"), "vault", "wrong", next);
+            fail("re-sealed data under a wrong current password");
         } catch (Exception expected) {
         }
         // A commit for a password that was never prepared changes nothing; abandoning drops the target, so the
@@ -315,7 +320,7 @@ public class KeyBackupTest {
         assertNotEquals(newSalt, secondSalt);
         // The server accepted: the new password is the stored one, the fresh salt the account's, and the re-sealed
         // data reads back through the ordinary path.
-        HashMap<String, String> moved = stickProtocol.reEncryptData(v2Data.get("cipher"), v2Data.get("salt"), "vault", next);
+        HashMap<String, String> moved = stickProtocol.reEncryptData(v2Data.get("cipher"), v2Data.get("salt"), "vault", current, next);
         assertTrue(stickProtocol.commitPasswordChange(next));
         assertEquals(next, stickProtocol.recoverPassword(userId));
         assertEquals(secondSalt, Preferences.getBackupSalt(context));
