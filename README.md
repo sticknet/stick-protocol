@@ -106,14 +106,52 @@ yarn add stick-protocol-handlers@1.4.0
 
 ## Verification Tests
 
-The Stick protocol has a set of verification tests that can be run to verify the correctness of the protocol.
-These tests are written using <a href="https://verifpal.com/">Verifpal</a>, a formal verification tool for cryptographic
-protocols. The tests are located under `FormalVerification` directory. After installing the Verifpal tool, the tests 
-can be run as follows:
+The protocol's core properties are checked by two sets of formal models in `FormalVerification`: the
+<a href="https://verifpal.com/">Verifpal</a> models, originally written for Verifpal 0.52.0 then migrated to the
+1.x language, and eleven <a href="https://bblanche.gitlabpages.inria.fr/proverif/">ProVerif</a> models that
+translate and extend them.
+Not every model is expected to pass: the README in each folder lists the expected results and what they mean.
+
+### Verifpal Models
+
+Checked against Verifpal 1.6.7, with the same verdicts under 1.6.9. Install it with one of the following, or see the
+<a href="https://verifpal.com/software">official page</a> for distribution packages and prebuilt binaries:
+```
+# macOS and Linux, with Homebrew
+brew tap verifpal.com/source https://github.com/symbolicsoft/verifpal
+brew install --cask verifpal
+
+# Windows
+winget install SymbolicSoftware.Verifpal
+
+# any system, with the Rust toolchain
+cargo install verifpal
+```
+Then, from `FormalVerification/VerifpalModels`, run:
 ```
 verifpal verify test_file.vp
 ```
-Tests 01->04 are expected to pass, while test 05 is expected to fail.
+Expected results: [FormalVerification/VerifpalModels/README.md](./FormalVerification/VerifpalModels/README.md).
+
+### ProVerif Models
+
+Checked against ProVerif 2.05. Install it with <a href="https://opam.ocaml.org/">opam</a>, or see the
+<a href="https://bblanche.gitlabpages.inria.fr/proverif/install.html">official guide</a> for other ways:
+```
+opam install proverif
+```
+Then, from `FormalVerification/ProVerifModels`, run and archive a model with:
+```
+proverif file_name.pv > outputs/file_name.txt
+```
+or regenerate every output at once:
+```
+for f in *.pv; do proverif "$f" > "outputs/${f%.pv}.txt"; done
+```
+Nine of the eleven finish in under a second, `01_pairwise_session_no_opk.pv` in about six seconds and
+`01_pairwise_session.pv` in about eight minutes.
+
+Expected results: [FormalVerification/ProVerifModels/README.md](./FormalVerification/ProVerifModels/README.md).
 
 ## License
 

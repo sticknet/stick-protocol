@@ -1,0 +1,129 @@
+Process 0 (that is, the initial process):
+{1}new aChainKey: bitstring;
+{2}new aSigPriv: exponent;
+(
+    {3}let aChainKey_1: bitstring = aChainKey in
+    {4}let aSigPriv_1: exponent = aSigPriv in
+    {5}let aSigPub: G = pk(aSigPriv_1) in
+    {6}let kdfInput: bitstring = mac(aChainKey_1,nil) in
+    {7}let chainKey2: bitstring = hkdf_ck(kdfInput,nil) in
+    {8}let messageKey: bitstring = hkdf_mk(kdfInput,nil) in
+    {9}let postEnc: bitstring = senc(post,messageKey) in
+    {10}let postSigned: bitstring = sign(postEnc,aSigPriv_1) in
+    {11}event AliceSends(aSigPub,post);
+    {12}out(c, (aSigPub,postEnc,postSigned))
+) | (
+    {13}let aChainKey_2: bitstring = aChainKey in
+    {14}in(c, (aSigPub_1: G,postEnc_1: bitstring,postSigned_1: bitstring));
+    {15}if (checksign(postSigned_1,aSigPub_1) = postEnc_1) then
+    {16}let kdfInput_1: bitstring = mac(aChainKey_2,nil) in
+    {17}let chainKey2_1: bitstring = hkdf_ck(kdfInput_1,nil) in
+    {18}let messageKey_1: bitstring = hkdf_mk(kdfInput_1,nil) in
+    {19}let postDec: bitstring = sdec(postEnc_1,messageKey_1) in
+    {20}event BobReceives(aSigPub_1,postDec)
+)
+
+--  Process 1 (that is, process 0, with let moved downwards):
+{1}new aChainKey: bitstring;
+{2}new aSigPriv: exponent;
+(
+    {4}let aSigPriv_1: exponent = aSigPriv in
+    {5}let aSigPub: G = pk(aSigPriv_1) in
+    {11}event AliceSends(aSigPub,post);
+    {3}let aChainKey_1: bitstring = aChainKey in
+    {6}let kdfInput: bitstring = mac(aChainKey_1,nil) in
+    {8}let messageKey: bitstring = hkdf_mk(kdfInput,nil) in
+    {9}let postEnc: bitstring = senc(post,messageKey) in
+    {10}let postSigned: bitstring = sign(postEnc,aSigPriv_1) in
+    {12}out(c, (aSigPub,postEnc,postSigned))
+) | (
+    {14}in(c, (aSigPub_1: G,postEnc_1: bitstring,postSigned_1: bitstring));
+    {15}if (checksign(postSigned_1,aSigPub_1) = postEnc_1) then
+    {13}let aChainKey_2: bitstring = aChainKey in
+    {16}let kdfInput_1: bitstring = mac(aChainKey_2,nil) in
+    {18}let messageKey_1: bitstring = hkdf_mk(kdfInput_1,nil) in
+    {19}let postDec: bitstring = sdec(postEnc_1,messageKey_1) in
+    {20}event BobReceives(aSigPub_1,postDec)
+)
+
+-- Query not attacker(post[]) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query not attacker(post[])
+RESULT not attacker(post[]) is true.
+-- Query inj-event(BobReceives(pub,m)) ==> inj-event(AliceSends(pub,m)) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query inj-event(BobReceives(pub,m)) ==> inj-event(AliceSends(pub,m))
+goal reachable: b-inj-event(AliceSends(pk(aSigPriv[]),post[]),@occ11[]) && attacker(k) -> inj-event(BobReceives(pk(k),post[]),@occ20_1)
+Abbreviations:
+@occ20_1 = @occ20[postSigned_1 = sign(senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),k),postEnc_1 = senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),aSigPub_1 = pk(k)]
+
+Derivation:
+Abbreviations:
+@occ20_1 = @occ20[postSigned_1 = sign(senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),k),postEnc_1 = senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),aSigPub_1 = pk(k)]
+
+1. We assume as hypothesis that
+attacker(k).
+
+2. The event AliceSends(pk(aSigPriv[]),post[]) (with occurrence name @occ11[]) may be executed at {11}.
+So the message (pk(aSigPriv[]),senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),sign(senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),aSigPriv[])) may be sent to the attacker at output {12}.
+attacker((pk(aSigPriv[]),senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),sign(senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),aSigPriv[]))).
+
+3. By 2, the attacker may know (pk(aSigPriv[]),senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),sign(senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),aSigPriv[])).
+Using the function 2-proj-3-tuple the attacker may obtain senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)).
+attacker(senc(post[],hkdf_mk(mac(aChainKey[],nil),nil))).
+
+4. By 3, the attacker may know senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)).
+By 1, the attacker may know k.
+Using the function sign the attacker may obtain sign(senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),k).
+attacker(sign(senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),k)).
+
+5. By 1, the attacker may know k.
+Using the function pk the attacker may obtain pk(k).
+attacker(pk(k)).
+
+6. By 5, the attacker may know pk(k).
+By 3, the attacker may know senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)).
+By 4, the attacker may know sign(senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),k).
+Using the function 3-tuple the attacker may obtain (pk(k),senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),sign(senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),k)).
+attacker((pk(k),senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),sign(senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),k))).
+
+7. The message (pk(k),senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),sign(senc(post[],hkdf_mk(mac(aChainKey[],nil),nil)),k)) that the attacker may have by 6 may be received at input {14}.
+So event BobReceives(pk(k),post[]) may be executed at {20}.
+inj-event(BobReceives(pk(k),post[]),@occ20_1).
+
+8. By 7, inj-event(BobReceives(pk(k),post[]),@occ20_1).
+The goal is reached, represented in the following fact:
+inj-event(BobReceives(pk(k),post[]),@occ20_1).
+
+
+A more detailed output of the traces is available with
+  set traceDisplay = long.
+
+new aChainKey: bitstring creating aChainKey_3 at {1}
+
+new aSigPriv: exponent creating aSigPriv_2 at {2}
+
+event AliceSends(pk(aSigPriv_2),post) at {11}
+
+out(c, (~M,~M_1,~M_2)) with ~M = pk(aSigPriv_2), ~M_1 = senc(post,hkdf_mk(mac(aChainKey_3,nil),nil)), ~M_2 = sign(senc(post,hkdf_mk(mac(aChainKey_3,nil),nil)),aSigPriv_2) at {12}
+
+in(c, (pk(a),~M_1,sign(~M_1,a))) with ~M_1 = senc(post,hkdf_mk(mac(aChainKey_3,nil),nil)), sign(~M_1,a) = sign(senc(post,hkdf_mk(mac(aChainKey_3,nil),nil)),a) at {14}
+
+event BobReceives(pk(a),post) at {20} (goal)
+
+The event BobReceives(pk(a),post) is executed at {20}.
+A trace has been found.
+RESULT inj-event(BobReceives(pub,m)) ==> inj-event(AliceSends(pub,m)) is false.
+RESULT (even event(BobReceives(pub,m)) ==> event(AliceSends(pub,m)) is false.)
+
+--------------------------------------------------------------
+Verification summary:
+
+Query not attacker(post[]) is true.
+
+Query inj-event(BobReceives(pub,m)) ==> inj-event(AliceSends(pub,m)) is false.
+
+--------------------------------------------------------------
+
