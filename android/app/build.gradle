@@ -7,6 +7,7 @@
 
 plugins {
     id 'com.android.library'
+    id 'maven-publish'
 }
 
 android {
@@ -14,6 +15,14 @@ android {
     buildToolsVersion "33.0.0"
 
     namespace 'com.stiiick.stickprotocol'
+
+    // JitPack builds a tag with `publishToMavenLocal`; the release variant is what consumers resolve as
+    // com.github.sticknet:stick-protocol:<tag> (jitpack.yml selects the JDK).
+    publishing {
+        singleVariant('release') {
+            withSourcesJar()
+        }
+    }
 
     defaultConfig {
         minSdkVersion 23
@@ -71,4 +80,17 @@ dependencies {
     androidTestImplementation 'androidx.test:rules:1.6.1'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
     androidTestImplementation 'junit:junit:4.13.2'
+}
+
+afterEvaluate {
+    publishing {
+        publications {
+            release(MavenPublication) {
+                from components.release
+                groupId = 'com.github.sticknet'
+                artifactId = 'stick-protocol'
+                version = project.findProperty('publishVersion') ?: android.defaultConfig.versionName
+            }
+        }
+    }
 }
