@@ -14,6 +14,9 @@ Added
   refused change leaves the device exactly as it was. `abandonPasswordChange()` drops the prepared target.
 
 Changed
+- The pod's Swift module is `StickProtocolLib` instead of `StickProtocol`, so the library can be linked beside an
+  integrator's own `StickProtocol` module (Sticknet's Expo module); `import StickProtocolLib`. The podspec passes
+  `-Xcc -DSQLITE_HAS_CODEC` to Swift, which the key database's SQLCipher options need.
 - `reEncryptKeys(bundle, currentPassword, newPassword)` no longer records the fresh salt as the account's when it
   returns; `commitPasswordChange` does. Keys written between the two (a prekey refill) stay under the password the
   device still holds. `upgradeKeyCiphers` still records the account target it re-seals under, as before.
