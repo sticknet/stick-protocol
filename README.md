@@ -66,7 +66,7 @@ Gradle:
 
 ```gradle
 dependencies {
-   implementation 'com.github.sticknet:stick-protocol:1.3.0'
+   implementation 'com.github.sticknet:stick-protocol:1.3.1'
 }
 ```
 

@@ -1,8 +1,8 @@
 # Changelog (Android library)
 
-## Unreleased (1.3.1)
+## 1.3.1
 
-A password change in one piece (companion review I7; the Vault half of WP4).
+Released December 2026 (tags `1.3.1` for Android, `ios-1.3.1` for iOS). A password change in one piece (companion review I7; the Vault half of WP4).
 
 Added
 - `reEncryptData(cipher, salt, purpose, currentPassword, newPassword)`: re-seals a piece of the integrator's data

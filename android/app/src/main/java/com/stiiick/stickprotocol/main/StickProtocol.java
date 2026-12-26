@@ -184,7 +184,7 @@ public class StickProtocol {
             // Store the user's password in BlockStore/KeyStore
             HashMap<String, String> serviceMap = new HashMap();
             serviceMap.put("service", passwordKey);
-            keychain.setGenericPassword(userId, userId, password, serviceMap);
+            if (!keychain.setGenericPassword(userId, userId, password, serviceMap)) throw new IllegalStateException("password not stored");
             PreferenceManager.getDefaultSharedPreferences(context).edit().putString("userId", userId).apply();
             BackupTarget backup = freshBackupTarget(password);
             backup.remember();
@@ -348,7 +348,7 @@ public class StickProtocol {
             PreferenceManager.getDefaultSharedPreferences(context).edit().putString("userId", userId).apply();
             HashMap<String, String> serviceMap = new HashMap();
             serviceMap.put("service", passwordKey);
-            keychain.setGenericPassword(userId, userId, password, serviceMap);
+            if (!keychain.setGenericPassword(userId, userId, password, serviceMap)) throw new IllegalStateException("password not stored");
             SignalProtocolStore store = new MyProtocolStore(context);
             Preferences.setLocalRegistrationId(context, localId);
             for (RestoredKey key : identityKeys) {
@@ -1314,14 +1314,20 @@ public class StickProtocol {
      * The server accepted the password change: the new password becomes the stored one and the fresh backup salt
      * the account's, so every later write and read uses them. To be called once, after `change-password`
      * succeeded; nothing the re-encryption produced is in force before. False when no change for that password
-     * is in progress (nothing was re-sealed under it in this process).
+     * is in progress (nothing was re-sealed under it in this process), or when the Keychain did not store the new
+     * password: then the old password and the old backup salt stay in force and the change stays pending, so the
+     * integrator can retry or log the device out.
      */
     public synchronized boolean commitPasswordChange(String newPassword) {
         if (pendingPasswordChange == null || !pendingPasswordChangeDigest.equals(KeyBackup.cacheKey(newPassword, new byte[0], 0))) return false;
         String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
         HashMap<String, String> serviceMap = new HashMap<>();
         serviceMap.put("service", passwordKey);
-        keychain.setGenericPassword(userId, userId, newPassword, serviceMap);
+        // The write reports its outcome, and the stored value is read back: nothing is activated on a word.
+        if (!keychain.setGenericPassword(userId, userId, newPassword, serviceMap) || !newPassword.equals(storedPassword(userId))) {
+            Log.e(TAG, "commitPasswordChange: the new password was not stored");
+            return false;
+        }
         pendingPasswordChange.remember();
         pendingPasswordChange = null;
         pendingPasswordChangeDigest = null;

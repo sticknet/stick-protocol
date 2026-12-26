@@ -316,6 +316,13 @@ public class KeyBackupTest {
         assertEquals(current, stickProtocol.recoverPassword(userId));
         stickProtocol.abandonPasswordChange();
         assertFalse("abandoned", stickProtocol.commitPasswordChange(next));
+        // A new password the Keychain refuses to store (an empty one) is not committed: the old password and the
+        // old backup salt stay in force, and nothing is remembered on the strength of the attempt.
+        String saltBeforeRefusal = Preferences.getBackupSalt(context);
+        stickProtocol.reEncryptKeys(bundle, current, "", null);
+        assertFalse("a password the Keychain did not store", stickProtocol.commitPasswordChange(""));
+        assertEquals(current, stickProtocol.recoverPassword(userId));
+        assertEquals(saltBeforeRefusal, Preferences.getBackupSalt(context));
         String secondSalt = stickProtocol.reEncryptKeys(bundle, current, next, null).getJSONArray("preKeys").getJSONObject(0).getString("salt");
         assertNotEquals(newSalt, secondSalt);
         // The server accepted: the new password is the stored one, the fresh salt the account's, and the re-sealed
