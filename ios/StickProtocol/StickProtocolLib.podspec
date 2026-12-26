@@ -14,8 +14,9 @@ Pod::Spec.new do |spec|
   spec.author       = { "Omar Basem" => "founder@sticknet.org" }
 
   spec.ios.deployment_target = "15.0"
-  # The module keeps the name the prebuilt framework had, so `import StickProtocol` keeps compiling.
-  spec.module_name  = "StickProtocol"
+  # The Swift module is `StickProtocolLib`, distinct from an integrator's own `StickProtocol` module (Sticknet's
+  # Expo module is one), so both can be linked into one app: `import StickProtocolLib`.
+  spec.module_name  = "StickProtocolLib"
 
   # Built from the repository at the matching tag. Until 1.3.0 the podspec fetched a prebuilt framework from a
   # file-sharing link, which nothing tied to a commit of this repository.
@@ -25,8 +26,12 @@ Pod::Spec.new do |spec|
   spec.private_header_files = "ios/StickProtocol/StickProtocol/**/*_Internal.h"
   spec.requires_arc = true
 
-  # The prebuilt libsignal framework has no arm64 simulator slice.
-  spec.pod_target_xcconfig = { 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'arm64' }
+  # The prebuilt libsignal framework has no arm64 simulator slice. Swift imports YapDatabase as a Clang module, and
+  # the SQLCipher options the key database uses (cipherKeySpecBlock) exist in its headers only with this define.
+  spec.pod_target_xcconfig = {
+    'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'arm64',
+    'OTHER_SWIFT_FLAGS' => '$(inherited) -Xcc -DSQLITE_HAS_CODEC',
+  }
   spec.user_target_xcconfig = { 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'arm64' }
 
   spec.dependency 'StickySignalProtocolC', '~> 1.0.2'
