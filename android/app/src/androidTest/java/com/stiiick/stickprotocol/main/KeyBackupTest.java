@@ -278,17 +278,51 @@ public class KeyBackupTest {
             fail("re-encrypted under a wrong current password");
         } catch (Exception expected) {
         }
-        // New keys this device writes from now on are v2 under the remembered salt, but under the password the
-        // device still holds (the old one until the server accepted the change): the kek derived for the new
-        // password during the change must not be reused for them.
+        // Until the server accepts the change nothing is in force: keys this device writes meanwhile are sealed
+        // under the password it still holds and not under the fresh salt, and the stored password is the old one.
         JSONArray fresh = stickProtocol.generatePreKeys(100, 2);
         assertEquals(2, KeyBackup.formatOf(fresh.getJSONObject(0).getString("cipher")));
-        assertEquals(newSalt, fresh.getJSONObject(0).getString("salt"));
+        assertNotEquals("the fresh salt is not the account's yet", newSalt, fresh.getJSONObject(0).getString("salt"));
         assertNotEquals(fresh.getJSONObject(0).getString("cipher"), fresh.getJSONObject(1).getString("cipher"));
-        byte[] oldKek = KeyBackup.deriveKek(current, b64(newSalt), KeyBackup.parameterSetOf(pkRow.getString("cipher")));
+        byte[] oldKek = KeyBackup.deriveKek(current, b64(fresh.getJSONObject(0).getString("salt")), KeyBackup.parameterSetOf(fresh.getJSONObject(0).getString("cipher")));
         MyProtocolStore store = new MyProtocolStore(context);
         assertArrayEquals(store.loadPreKey(100).getKeyPair().getPrivateKey().serialize(),
                 KeyBackup.open(oldKek, b64(fresh.getJSONObject(0).getString("cipher")), KeyBackup.keyAad(userId, "pk", 100)));
+        assertEquals(current, stickProtocol.recoverPassword(userId));
+        // The integrator's data re-sealed for the same change lands under the same fresh salt, opened with the
+        // stored (current) password, whether it was v1 or v2 before.
+        byte[] secret = "vault secret".getBytes(StandardCharsets.UTF_8);
+        HashMap<String, String> v1Data = stickProtocol.pbEncrypt(secret, current);
+        HashMap<String, String> v2Data = stickProtocol.encryptData(secret, "vault");
+        HashMap<String, String> movedV1 = stickProtocol.reEncryptData(v1Data.get("cipher"), v1Data.get("salt"), "vault", next);
+        HashMap<String, String> movedV2 = stickProtocol.reEncryptData(v2Data.get("cipher"), v2Data.get("salt"), "vault", next);
+        assertEquals(newSalt, movedV1.get("salt"));
+        assertEquals(newSalt, movedV2.get("salt"));
+        assertArrayEquals(secret, KeyBackup.open(kek, b64(movedV1.get("cipher")), KeyBackup.dataAad(userId, "vault")));
+        assertArrayEquals(secret, KeyBackup.open(kek, b64(movedV2.get("cipher")), KeyBackup.dataAad(userId, "vault")));
+        try {
+            stickProtocol.reEncryptData(v2Data.get("cipher"), v2Data.get("salt"), "note", next);
+            fail("re-sealed data under another purpose");
+        } catch (Exception expected) {
+        }
+        // A commit for a password that was never prepared changes nothing; abandoning drops the target, so the
+        // next change starts a new salt.
+        assertFalse(stickProtocol.commitPasswordChange("another"));
+        assertEquals(current, stickProtocol.recoverPassword(userId));
+        stickProtocol.abandonPasswordChange();
+        assertFalse("abandoned", stickProtocol.commitPasswordChange(next));
+        String secondSalt = stickProtocol.reEncryptKeys(bundle, current, next, null).getJSONArray("preKeys").getJSONObject(0).getString("salt");
+        assertNotEquals(newSalt, secondSalt);
+        // The server accepted: the new password is the stored one, the fresh salt the account's, and the re-sealed
+        // data reads back through the ordinary path.
+        HashMap<String, String> moved = stickProtocol.reEncryptData(v2Data.get("cipher"), v2Data.get("salt"), "vault", next);
+        assertTrue(stickProtocol.commitPasswordChange(next));
+        assertEquals(next, stickProtocol.recoverPassword(userId));
+        assertEquals(secondSalt, Preferences.getBackupSalt(context));
+        assertArrayEquals(secret, stickProtocol.decryptData(moved.get("cipher"), moved.get("salt"), "vault"));
+        JSONArray after = stickProtocol.generatePreKeys(200, 1);
+        assertEquals(secondSalt, after.getJSONObject(0).getString("salt"));
+        assertFalse("a commit is one-shot", stickProtocol.commitPasswordChange(next));
     }
 
     @Test

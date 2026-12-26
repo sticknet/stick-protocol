@@ -56,6 +56,9 @@ public class SP {
     /// `resetDatabase()`.
     private static var kekCache = [String: Data]()
     private static let kekLock = NSLock()
+    /// The fresh backup target of a password change in progress, until it is committed or abandoned.
+    private var pendingPasswordChange: (digest: String, target: BackupTarget)?
+    private let passwordChangeLock = NSLock()
 
     /// The salt, parameter set and derived kek a set of rows is sealed under.
     private struct BackupTarget {
@@ -1353,8 +1356,58 @@ public class SP {
      */
     public func reEncryptKeys(bundle: [String: Any], currentPassword: String, newPassword: String,
                               progressEvent: (([String: Any]) -> Void)?) throws -> [String: Any] {
-        // A password change writes backup format v2 under a fresh backup salt (server/KEY_BACKUP.md).
-        return try reseal(bundle: bundle, currentPassword: currentPassword, target: try freshBackupTarget(password: newPassword), progress: progressEvent)
+        // A password change writes backup format v2 under a fresh backup salt (server/KEY_BACKUP.md). The target
+        // is not recorded as the account's until commitPasswordChange: the server has not accepted it.
+        return try reseal(bundle: bundle, currentPassword: currentPassword, target: try passwordChangeTarget(newPassword), progress: progressEvent, remember: false)
+    }
+
+    /**
+     * Re-seals a piece of the integrator's data (`encryptData`, or `pbEncrypt` before it) under the new password of
+     * a password change in progress, with the same fresh backup salt the keys are re-sealed under by
+     * `reEncryptKeys(bundle:currentPassword:newPassword:)`. Opens with the stored current password.
+     *
+     * @throws SPError when the cipher does not open or there is no stored password.
+     */
+    public func reEncryptData(cipher: String, salt: String, purpose: String, newPassword: String) throws -> (cipher: String, salt: String) {
+        let plaintext = try decryptData(cipher: cipher, salt: salt, purpose: purpose)
+        let target = try passwordChangeTarget(newPassword)
+        let sealed = try KeyBackup.seal(kek: target.kek, parameterSet: target.parameterSet, plaintext: plaintext,
+                                        aad: KeyBackup.dataAad(userId: myUserId, purpose: purpose))
+        return (sealed.base64EncodedString(), target.salt.base64EncodedString())
+    }
+
+    /**
+     * The server accepted the password change: the new password becomes the stored one and the fresh backup salt
+     * the account's, so every later write and read uses them. To be called once, after `change-password`
+     * succeeded; nothing the re-encryption produced is in force before. False when no change for that password is
+     * in progress, or the Keychain refused the new password.
+     */
+    public func commitPasswordChange(newPassword: String) -> Bool {
+        passwordChangeLock.lock(); defer { passwordChangeLock.unlock() }
+        guard let pending = pendingPasswordChange, pending.digest == KeyBackup.cacheKey(password: newPassword, salt: Data(), parameterSet: 0),
+              let userId = defaults.string(forKey: SPDefaultsKey.userId) else { return false }
+        guard storePassword(newPassword, for: userId) else { return false }
+        remember(pending.target)
+        pendingPasswordChange = nil
+        return true
+    }
+
+    /// The password change was refused or given up: the fresh target is dropped; the stored password stays.
+    public func abandonPasswordChange() {
+        passwordChangeLock.lock(); defer { passwordChangeLock.unlock() }
+        pendingPasswordChange = nil
+    }
+
+    /// The fresh backup target of the password change in progress for `newPassword`: created on the first call and
+    /// reused by every re-seal until commit or abandon, so the keys and the integrator's data end up under one salt
+    /// and Argon2id runs once. A different new password starts over.
+    private func passwordChangeTarget(_ newPassword: String) throws -> BackupTarget {
+        passwordChangeLock.lock(); defer { passwordChangeLock.unlock() }
+        let digest = KeyBackup.cacheKey(password: newPassword, salt: Data(), parameterSet: 0)
+        if let pending = pendingPasswordChange, pending.digest == digest { return pending.target }
+        let target = try freshBackupTarget(password: newPassword)
+        pendingPasswordChange = (digest, target)
+        return target
     }
 
     /**
@@ -1366,7 +1419,7 @@ public class SP {
      * @throws SPError when a row does not decrypt or does not belong to its public key; nothing partial is returned.
      */
     public func upgradeKeyCiphers(bundle: [String: Any], password: String, progressEvent: (([String: Any]) -> Void)?) throws -> [String: Any] {
-        return try reseal(bundle: bundle, currentPassword: password, target: try accountBackupTarget(password: password), progress: progressEvent)
+        return try reseal(bundle: bundle, currentPassword: password, target: try accountBackupTarget(password: password), progress: progressEvent, remember: true)
     }
 
     /// To be called once the server accepted the upgrade; until then a failed upload is retried, not forgotten.
@@ -1374,7 +1427,7 @@ public class SP {
         defaults.set(false, forKey: SPDefaultsKey.backupUpgradeNeeded)
     }
 
-    private func reseal(bundle: [String: Any], currentPassword: String, target: BackupTarget, progress: (([String: Any]) -> Void)?) throws -> [String: Any] {
+    private func reseal(bundle: [String: Any], currentPassword: String, target: BackupTarget, progress: (([String: Any]) -> Void)?, remember: Bool) throws -> [String: Any] {
         let userId = myUserId
         let result = try KeyBundleReencryption.reseal(
             bundle: bundle,
@@ -1384,7 +1437,7 @@ public class SP {
             seal: { privateKey, keyType, id in try self.sealedEntry(target, privateKey, keyType, id, userId: userId) },
             keyMatches: { KeyPair.privateKey($0, matchesPublicKey: $1) },
             progress: progress)
-        remember(target)
+        if remember { self.remember(target) }
         return result
     }
 
@@ -1618,6 +1671,7 @@ public class SP {
      * entries in the app-group defaults. Other keys in the suite are left alone.
      */
     public func resetDatabase() {
+        abandonPasswordChange()
         db.newConnection().readWrite { transaction in
             for collection in SPCollection.all {
                 transaction.removeAllObjects(inCollection: collection)

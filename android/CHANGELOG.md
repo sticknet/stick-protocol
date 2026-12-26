@@ -1,5 +1,23 @@
 # Changelog (Android library)
 
+## Unreleased (1.3.1)
+
+A password change in one piece (companion review I7; the Vault half of WP4).
+
+Added
+- `reEncryptData(cipher, salt, purpose, newPassword)`: re-seals a piece of the integrator's data (`encryptData`, or
+  `pbEncrypt` before it) under the new password of a password change in progress, with the same fresh backup salt
+  `reEncryptKeys(bundle, currentPassword, newPassword)` re-seals the keys under, so the keys and the data land under
+  one salt and Argon2id runs once for the new password.
+- `commitPasswordChange(newPassword)`: to be called once the server accepted the change. The new password becomes
+  the stored one and the fresh salt the account's; nothing the re-encryption produced is in force before, so a
+  refused change leaves the device exactly as it was. `abandonPasswordChange()` drops the prepared target.
+
+Changed
+- `reEncryptKeys(bundle, currentPassword, newPassword)` no longer records the fresh salt as the account's when it
+  returns; `commitPasswordChange` does. Keys written between the two (a prekey refill) stay under the password the
+  device still holds. `upgradeKeyCiphers` still records the account target it re-seals under, as before.
+
 ## 1.3.0
 
 Released 25 December 2026 (tag `1.3.0` for Android, `ios-1.3.0` for iOS, with client handlers 1.4.0; server library

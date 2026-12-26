@@ -140,6 +140,9 @@ public class StickProtocol {
      * unlock, not once per key. Cleared on {@link #resetDatabase()}.
      */
     private static final Map<String, byte[]> KEK_CACHE = new ConcurrentHashMap<>();
+    /** The fresh backup target of a password change in progress, until it is committed or abandoned. */
+    private BackupTarget pendingPasswordChange;
+    private String pendingPasswordChangeDigest;
 
     /***
      * The StickProtocol constructor takes 2 arguments, the application context, and the application
@@ -1284,8 +1287,64 @@ public class StickProtocol {
      */
     public JSONObject reEncryptKeys(JSONObject bundle, String currentPassword, String newPassword, ProgressEvent progressEvent) throws Exception {
         String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
-        JSONObject result = resealBundle(bundle, currentPassword, userId, freshBackupTarget(newPassword), progressEvent);
-        return result;
+        // The target is not recorded as the account's until commitPasswordChange: the server has not accepted it.
+        return resealBundle(bundle, currentPassword, userId, passwordChangeTarget(newPassword), progressEvent, false);
+    }
+
+    /**
+     * Re-seals a piece of the integrator's data ({@link #encryptData}, or {@link #pbEncrypt} before it) under the
+     * new password of a password change in progress, with the same fresh backup salt the keys are re-sealed under
+     * by {@link #reEncryptKeys(JSONObject, String, String, ProgressEvent)}. Opens with the stored current password.
+     * Returns `cipher` and `salt` as {@link #encryptData} does.
+     *
+     * @throws Exception when the cipher does not open or there is no stored password.
+     */
+    public HashMap<String, String> reEncryptData(String cipher, String salt, String purpose, String newPassword) throws Exception {
+        String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
+        byte[] plaintext = decryptData(cipher, salt, purpose);
+        BackupTarget target = passwordChangeTarget(newPassword);
+        HashMap<String, String> map = new HashMap<>();
+        map.put("cipher", Base64.encodeBytes(KeyBackup.seal(target.kek, target.parameterSet, plaintext, KeyBackup.dataAad(userId, purpose))));
+        map.put("salt", Base64.encodeBytes(target.salt));
+        return map;
+    }
+
+    /**
+     * The server accepted the password change: the new password becomes the stored one and the fresh backup salt
+     * the account's, so every later write and read uses them. To be called once, after `change-password`
+     * succeeded; nothing the re-encryption produced is in force before. False when no change for that password
+     * is in progress (nothing was re-sealed under it in this process).
+     */
+    public synchronized boolean commitPasswordChange(String newPassword) {
+        if (pendingPasswordChange == null || !pendingPasswordChangeDigest.equals(KeyBackup.cacheKey(newPassword, new byte[0], 0))) return false;
+        String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
+        HashMap<String, String> serviceMap = new HashMap<>();
+        serviceMap.put("service", passwordKey);
+        keychain.setGenericPassword(userId, userId, newPassword, serviceMap);
+        pendingPasswordChange.remember();
+        pendingPasswordChange = null;
+        pendingPasswordChangeDigest = null;
+        return true;
+    }
+
+    /** The password change was refused or given up: the fresh target is dropped; the stored password stays. */
+    public synchronized void abandonPasswordChange() {
+        pendingPasswordChange = null;
+        pendingPasswordChangeDigest = null;
+    }
+
+    /**
+     * The fresh backup target of the password change in progress for `newPassword`: created on the first call and
+     * reused by every re-seal until {@link #commitPasswordChange} or {@link #abandonPasswordChange}, so the keys and
+     * the integrator's data end up under one salt and Argon2id runs once. A different new password starts over.
+     */
+    private synchronized BackupTarget passwordChangeTarget(String newPassword) throws Exception {
+        String digest = KeyBackup.cacheKey(newPassword, new byte[0], 0);
+        if (pendingPasswordChange == null || !digest.equals(pendingPasswordChangeDigest)) {
+            pendingPasswordChange = freshBackupTarget(newPassword);
+            pendingPasswordChangeDigest = digest;
+        }
+        return pendingPasswordChange;
     }
 
     /**
@@ -1300,7 +1359,7 @@ public class StickProtocol {
      */
     public JSONObject upgradeKeyCiphers(JSONObject bundle, String password, ProgressEvent progressEvent) throws Exception {
         String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
-        return resealBundle(bundle, password, userId, accountBackupTarget(password), progressEvent);
+        return resealBundle(bundle, password, userId, accountBackupTarget(password), progressEvent, true);
     }
 
     /** Whether the last login returned a key in backup format v1, so {@link #upgradeKeyCiphers} should run. */
@@ -1313,7 +1372,7 @@ public class StickProtocol {
         Preferences.setBackupUpgradeNeeded(context, false);
     }
 
-    private JSONObject resealBundle(JSONObject bundle, String currentPassword, String userId, BackupTarget target, ProgressEvent progressEvent) throws Exception {
+    private JSONObject resealBundle(JSONObject bundle, String currentPassword, String userId, BackupTarget target, ProgressEvent progressEvent, boolean remember) throws Exception {
         String[] groups = {"preKeys", "signedPreKeys", "identityKeys"};
         String[] keyTypes = {"pk", "spk", "ik"};
         int total = 0;
@@ -1335,7 +1394,7 @@ public class StickProtocol {
             }
             result.put(groups[g], out);
         }
-        target.remember();
+        if (remember) target.remember();
         return result;
     }
 
@@ -1971,6 +2030,7 @@ public class StickProtocol {
      * This method is used to reset the database on a user's device wiping all keys data.
      */
     public void resetDatabase() {
+        abandonPasswordChange();
         DatabaseFactory.getInstance(context).resetDatabase(context);
         Preferences.resetPreferences(context);
         KEK_CACHE.clear();
