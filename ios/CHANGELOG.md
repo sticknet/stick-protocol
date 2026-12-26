@@ -9,11 +9,15 @@ Added
   (`encryptData`, or `pbEncrypt` before it) under the new password of a password change in progress, with the same fresh backup salt
   `reEncryptKeys(bundle, currentPassword, newPassword)` re-seals the keys under, so the keys and the data land under
   one salt and Argon2id runs once for the new password.
+- `safetyNumber(ownChain, userId, theirRoot)`: the safety number for a candidate root (the start of the chain the
+  server serves after an identity change), so the user can compare the new code before accepting it.
 - `commitPasswordChange(newPassword)`: to be called once the server accepted the change. The new password becomes
   the stored one and the fresh salt the account's; nothing the re-encryption produced is in force before, so a
   refused change leaves the device exactly as it was. `abandonPasswordChange()` drops the prepared target.
 
 Changed
+- `StickProtocolDatabase.openExisting`: opens the key database without ever encrypting a plaintext file in place
+  (`migrationPending` instead), for an app extension that must leave that work to the app.
 - The pod's Swift module is `StickProtocolLib` instead of `StickProtocol`, so the library can be linked beside an
   integrator's own `StickProtocol` module (Sticknet's Expo module); `import StickProtocolLib`. The podspec passes
   `-Xcc -DSQLITE_HAS_CODEC` to Swift, which the key database's SQLCipher options need.

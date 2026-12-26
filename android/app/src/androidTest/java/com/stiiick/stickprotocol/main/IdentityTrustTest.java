@@ -329,6 +329,13 @@ public class IdentityTrustTest {
         assertNull("a key the device holds under another id", stickProtocol.safetyNumber(json(Arrays.asList(new IdentityChain.Entry(ownId + 1, ownPublic, null, null, "1"))), PEER));
         assertNull(stickProtocol.safetyNumber(ownChain, "00000000-0000-4000-8000-000000000000"));
         assertNull(stickProtocol.safetyNumber(new JSONArray(), PEER));
+        // A candidate root (the start of the chain the server serves after an identity change) gives the number
+        // the user compares before accepting; it differs from the pinned one and matches the pure derivation.
+        String candidate = stickProtocol.safetyNumber(ownChain, PEER, Base64.encodeBytes(e1.publicKey));
+        assertNotEquals(number, candidate);
+        assertEquals(IdentityChain.safetyNumber(e1.publicKey, PEER, ownPublic, USER), candidate);
+        assertEquals("a null candidate is the pinned root", number, stickProtocol.safetyNumber(ownChain, PEER, null));
+        assertNotNull("a contact not pinned yet still gets a candidate number", stickProtocol.safetyNumber(ownChain, "00000000-0000-4000-8000-000000000000", Base64.encodeBytes(e1.publicKey)));
     }
 
     @Test
