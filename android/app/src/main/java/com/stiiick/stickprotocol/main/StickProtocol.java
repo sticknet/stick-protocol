@@ -1294,14 +1294,15 @@ public class StickProtocol {
     /**
      * Re-seals a piece of the integrator's data ({@link #encryptData}, or {@link #pbEncrypt} before it) under the
      * new password of a password change in progress, with the same fresh backup salt the keys are re-sealed under
-     * by {@link #reEncryptKeys(JSONObject, String, String, ProgressEvent)}. Opens with the stored current password.
-     * Returns `cipher` and `salt` as {@link #encryptData} does.
+     * by {@link #reEncryptKeys(JSONObject, String, String, ProgressEvent)}. Opens with `currentPassword`, the one the
+     * server just verified, as the key re-encryption does, not with the password stored on the device. Returns
+     * `cipher` and `salt` as {@link #encryptData} does.
      *
-     * @throws Exception when the cipher does not open or there is no stored password.
+     * @throws Exception when the cipher does not open under `currentPassword`.
      */
-    public HashMap<String, String> reEncryptData(String cipher, String salt, String purpose, String newPassword) throws Exception {
+    public HashMap<String, String> reEncryptData(String cipher, String salt, String purpose, String currentPassword, String newPassword) throws Exception {
         String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
-        byte[] plaintext = decryptData(cipher, salt, purpose);
+        byte[] plaintext = openData(cipher, salt, purpose, currentPassword, userId);
         BackupTarget target = passwordChangeTarget(newPassword);
         HashMap<String, String> map = new HashMap<>();
         map.put("cipher", Base64.encodeBytes(KeyBackup.seal(target.kek, target.parameterSet, plaintext, KeyBackup.dataAad(userId, purpose))));
@@ -1688,7 +1689,10 @@ public class StickProtocol {
     /** Decrypts data written by {@link #encryptData} (v2) or {@link #pbEncrypt} (v1), deciding by the cipher. */
     public byte[] decryptData(String cipher, String salt, String purpose) throws Exception {
         String userId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
-        String password = storedPassword(userId);
+        return openData(cipher, salt, purpose, storedPassword(userId), userId);
+    }
+
+    private byte[] openData(String cipher, String salt, String purpose, String password, String userId) throws Exception {
         byte[] raw = KeyBackup.decode(cipher);
         if (raw != null && raw.length >= 2 + KeyBackup.NONCE_LENGTH + KeyBackup.TAG_LENGTH && raw[0] == KeyBackup.VERSION_2 && KeyBackup.isKnownParameterSet(raw[1])) {
             // Looks like v2. A v1 cipher starts with these two bytes once in 32768 times and then fails the tag,

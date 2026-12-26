@@ -5,8 +5,8 @@
 A password change in one piece (companion review I7; the Vault half of WP4).
 
 Added
-- `reEncryptData(cipher, salt, purpose, newPassword)`: re-seals a piece of the integrator's data (`encryptData`, or
-  `pbEncrypt` before it) under the new password of a password change in progress, with the same fresh backup salt
+- `reEncryptData(cipher, salt, purpose, currentPassword, newPassword)`: re-seals a piece of the integrator's data
+  (`encryptData`, or `pbEncrypt` before it) under the new password of a password change in progress, with the same fresh backup salt
   `reEncryptKeys(bundle, currentPassword, newPassword)` re-seals the keys under, so the keys and the data land under
   one salt and Argon2id runs once for the new password.
 - `commitPasswordChange(newPassword)`: to be called once the server accepted the change. The new password becomes
