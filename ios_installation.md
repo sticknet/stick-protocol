@@ -128,13 +128,15 @@ it only from foreground flows.
 podspec is not at the repository root, which a `:git` reference would need, so point at the file itself:
 
 ```
-pod 'StickProtocolLib', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.0/ios/StickProtocol/StickProtocolLib.podspec'
+pod 'StickProtocolLib', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.1/ios/StickProtocol/StickProtocolLib.podspec'
 pod 'YapDatabase/SQLCipher', :git => 'https://github.com/signalapp/YapDatabase.git', branch: 'signal-release', :modular_headers => true
 ```
 
-The module is named `StickProtocol`, as the prebuilt framework was, so `import StickProtocol` is unchanged. The
-podspec depends on `YapDatabase/SQLCipher`; the line above makes that resolve to the signal-release fork. The
-pre-install hook from step 3 still applies.
+The Swift module is `StickProtocolLib` (since 1.3.1; it was `StickProtocol` before, which collided with an
+integrator's own module of that name), so write `import StickProtocolLib`. The podspec depends on
+`YapDatabase/SQLCipher`; the line above makes that resolve to the signal-release fork, and the podspec passes the
+`SQLITE_HAS_CODEC` define to Swift so the key database's cipher options compile. The pre-install hook from step 3
+still applies.
 
 Now your app should compile and run successfully, and you should be able to follow
 the <a href="https://www.sticknet.org/stick-protocol/usage-documentation">usage documentation</a>.,

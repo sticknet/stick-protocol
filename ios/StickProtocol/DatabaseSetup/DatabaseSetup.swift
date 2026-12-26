@@ -10,8 +10,12 @@
 //
 
 import Foundation
-#if canImport(StickProtocol)
-import StickProtocol   // the library as a built module; not needed when its sources are copied into the app target
+// The library as a built module (the pod's Swift module is StickProtocolLib since 1.3.1, StickProtocol before);
+// neither import is needed when the library's sources are copied into the app target.
+#if canImport(StickProtocolLib)
+import StickProtocolLib
+#elseif canImport(StickProtocol)
+import StickProtocol
 #endif
 import YapDatabase
 

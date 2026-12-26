@@ -170,7 +170,8 @@ public class Keychain {
 
   //endregion
 
-  public void setGenericPassword(@NonNull final String alias,
+  /** Stores the password; false when it could not be stored (empty, or the Keystore refused), which is logged. */
+  public boolean setGenericPassword(@NonNull final String alias,
                                     @NonNull final String username,
                                     @NonNull final String password,
                                     @Nullable final HashMap<String, String> options) {
@@ -184,9 +185,10 @@ public class Keychain {
 
       final EncryptionResult result = storage.encrypt(alias, username, password, level);
       prefsStorage.storeEncryptedEntry(alias, result);
-
+      return true;
     } catch (Throwable e) {
       Log.e(KEYCHAIN_MODULE, e.getMessage(), e);
+      return false;
     }
   }
 
