@@ -1,0 +1,7 @@
+# JitPack builds the Android library (android/) for the bare version tags; see android/app/build.gradle.
+jdk:
+  - openjdk17
+before_install:
+  - cd android
+install:
+  - ./gradlew :app:publishToMavenLocal -PpublishVersion=$VERSION --no-daemon
