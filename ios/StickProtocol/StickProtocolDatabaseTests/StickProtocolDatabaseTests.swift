@@ -130,6 +130,9 @@ final class StickProtocolDatabaseTests: XCTestCase {
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertNil(store.keySpecHex)
+        // The lock file that serialises opens across processes is the one thing the call leaves behind.
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
+        XCTAssertEqual(leftovers, [url.lastPathComponent + ".lock"])
     }
 
     func testReopenWithSameKeyAndNewWritesPersist() throws {
