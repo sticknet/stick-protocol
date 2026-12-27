@@ -1,5 +1,18 @@
 # Changelog (iOS library)
 
+## 1.3.2
+
+Released December 2026 (tags `1.3.2` for Android, `ios-1.3.2` for iOS). Two additions the app's audit release needs
+that missed the 1.3.1 tag.
+
+Added
+- `safetyNumber(ownChain, userId, theirRoot)`: the safety number for a candidate root (the start of the chain the
+  server serves after an identity change), so the user can compare the new code before accepting it.
+- `StickProtocolDatabase.openExisting`: opens the key database without creating or migrating it or its key: a
+  plaintext file is not encrypted in place (`migrationPending`) and a missing database is not created
+  (`databaseMissing`); only the lock file that serialises opens across processes may appear. For an app extension
+  that must leave that work to the app.
+
 ## 1.3.1
 
 Released December 2026 (tags `1.3.1` for Android, `ios-1.3.1` for iOS). A password change in one piece (companion review I7; the Vault half of WP4).

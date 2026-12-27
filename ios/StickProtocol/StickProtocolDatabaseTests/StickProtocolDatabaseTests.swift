@@ -109,6 +109,32 @@ final class StickProtocolDatabaseTests: XCTestCase {
         XCTAssertFalse(rawOpenSucceeds(keySpecHex: nil), "the file must not open without a key")
     }
 
+    func testOpenExistingRefusesToMigrateAndLeavesThePlaintextFileAlone() throws {
+        writeLegacyPlaintextDatabase(objects: ["ik1": "private-key-1"])
+        let store = InMemoryKeyStore()
+        XCTAssertThrowsError(try StickProtocolDatabase.openExisting(at: url, keyStore: store)) { error in
+            XCTAssertEqual(error as? StickProtocolDatabaseError, .migrationPending)
+        }
+        XCTAssertEqual(try StickProtocolDatabase.classify(at: url), .plaintext, "nothing was changed")
+        XCTAssertNil(store.keySpecHex, "no key was created either")
+        // Once the app has migrated, the same call opens the encrypted file.
+        try withDatabase { try StickProtocolDatabase.open(at: url, keyStore: store) }
+        try withDatabase { try StickProtocolDatabase.openExisting(at: url, keyStore: store) }
+        XCTAssertEqual(try StickProtocolDatabase.classify(at: url), .encrypted)
+    }
+
+    func testOpenExistingDoesNotCreateADatabaseOrAKey() throws {
+        let store = InMemoryKeyStore()
+        XCTAssertThrowsError(try StickProtocolDatabase.openExisting(at: url, keyStore: store)) { error in
+            XCTAssertEqual(error as? StickProtocolDatabaseError, .databaseMissing)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertNil(store.keySpecHex)
+        // The lock file that serialises opens across processes is the one thing the call leaves behind.
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
+        XCTAssertEqual(leftovers, [url.lastPathComponent + ".lock"])
+    }
+
     func testReopenWithSameKeyAndNewWritesPersist() throws {
         writeLegacyPlaintextDatabase(objects: ["ik1": "private-key-1"])
         let store = InMemoryKeyStore()

@@ -1548,15 +1548,26 @@ public class StickProtocol {
      * not this device's.
      */
     public String safetyNumber(JSONArray ownChain, String userId) {
+        return safetyNumber(ownChain, userId, null);
+    }
+
+    /**
+     * The safety number for a root other than the pinned one: `theirRootPublic` (base64), the start of the chain the
+     * server serves for the contact now. Shown beside the pinned number when the contact's identity changed, so
+     * the user can compare the new code with the contact before accepting it. Null `theirRootPublic` means the
+     * pinned root. Null when the own chain is not this device's, or no root is known.
+     */
+    public String safetyNumber(JSONArray ownChain, String userId, String theirRootPublic) {
         try {
             IdentityDatabase.IdentityRecord record = identityRecordOf(userId);
-            if (record == null) return null;
+            byte[] theirRoot = theirRootPublic != null ? Base64.decode(theirRootPublic) : record == null ? null : record.getRootKey().serialize();
+            if (theirRoot == null || theirRoot.length != 33) return null;
             List<IdentityChain.Entry> own = IdentityChain.parse(ownChain);
             IdentityKeyPair held = own.isEmpty() ? null : IdentityKeyUtil.getIdentityKeyPair(context, own.get(0).id);
             byte[] myRoot = IdentityChain.ownRoot(own, held == null ? null : held.getPublicKey().serialize());
             if (myRoot == null) return null;
             String myUserId = PreferenceManager.getDefaultSharedPreferences(context).getString("userId", "");
-            return IdentityChain.safetyNumber(myRoot, myUserId, record.getRootKey().serialize(), userId);
+            return IdentityChain.safetyNumber(myRoot, myUserId, theirRoot, userId);
         } catch (Exception e) {
             Log.e(TAG, "safetyNumber: own chain refused", e);
             return null;
