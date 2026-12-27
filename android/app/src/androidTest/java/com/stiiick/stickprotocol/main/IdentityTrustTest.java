@@ -336,6 +336,7 @@ public class IdentityTrustTest {
         assertEquals(IdentityChain.safetyNumber(e1.publicKey, PEER, ownPublic, USER), candidate);
         assertEquals("a null candidate is the pinned root", number, stickProtocol.safetyNumber(ownChain, PEER, null));
         assertNotNull("a contact not pinned yet still gets a candidate number", stickProtocol.safetyNumber(ownChain, "00000000-0000-4000-8000-000000000000", Base64.encodeBytes(e1.publicKey)));
+        assertNull("a candidate that is not a serialized identity key", stickProtocol.safetyNumber(ownChain, PEER, Base64.encodeBytes(new byte[32])));
     }
 
     @Test

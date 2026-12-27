@@ -123,6 +123,15 @@ final class StickProtocolDatabaseTests: XCTestCase {
         XCTAssertEqual(try StickProtocolDatabase.classify(at: url), .encrypted)
     }
 
+    func testOpenExistingDoesNotCreateADatabaseOrAKey() throws {
+        let store = InMemoryKeyStore()
+        XCTAssertThrowsError(try StickProtocolDatabase.openExisting(at: url, keyStore: store)) { error in
+            XCTAssertEqual(error as? StickProtocolDatabaseError, .databaseMissing)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertNil(store.keySpecHex)
+    }
+
     func testReopenWithSameKeyAndNewWritesPersist() throws {
         writeLegacyPlaintextDatabase(objects: ["ik1": "private-key-1"])
         let store = InMemoryKeyStore()

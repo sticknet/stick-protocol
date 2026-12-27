@@ -8,8 +8,9 @@ that missed the 1.3.1 tag.
 Added
 - `safetyNumber(ownChain, userId, theirRoot)`: the safety number for a candidate root (the start of the chain the
   server serves after an identity change), so the user can compare the new code before accepting it.
-- `StickProtocolDatabase.openExisting`: opens the key database without ever encrypting a plaintext file in place
-  (`migrationPending` instead), for an app extension that must leave that work to the app.
+- `StickProtocolDatabase.openExisting`: opens the key database without changing what is on disk: a plaintext file
+  is not encrypted in place (`migrationPending`) and a missing database is not created (`databaseMissing`), for an
+  app extension that must leave that work to the app.
 
 ## 1.3.1
 

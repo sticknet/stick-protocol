@@ -1561,7 +1561,7 @@ public class StickProtocol {
         try {
             IdentityDatabase.IdentityRecord record = identityRecordOf(userId);
             byte[] theirRoot = theirRootPublic != null ? Base64.decode(theirRootPublic) : record == null ? null : record.getRootKey().serialize();
-            if (theirRoot == null) return null;
+            if (theirRoot == null || theirRoot.length != 33) return null;
             List<IdentityChain.Entry> own = IdentityChain.parse(ownChain);
             IdentityKeyPair held = own.isEmpty() ? null : IdentityKeyUtil.getIdentityKeyPair(context, own.get(0).id);
             byte[] myRoot = IdentityChain.ownRoot(own, held == null ? null : held.getPublicKey().serialize());
