@@ -220,6 +220,9 @@ function isNotFound(error: any): boolean {
     return isObject(error) && isObject(error.response) && error.response.status === 404;
 }
 
+/** How long a `changed` or `invalid` verdict on a pending key stands before the key is judged again. */
+export const PENDING_VERDICT_TTL_MS = 10 * 60 * 1000;
+
 export default class StickProtocolHandlers {
     StickProtocol: StickProtocol;
     axios: any;
@@ -232,6 +235,21 @@ export default class StickProtocolHandlers {
     onIdentityChanged?: (userId: string, status: 'changed' | 'invalid') => void;
     /** Pending addresses the server did not know as users (one-time ids without a map), not asked again until mapped. */
     private unmappedPendingAddresses = new Set<string>();
+    /**
+     * Pending keys the library judged `changed` or `invalid`, by address. The same key is not judged again (no
+     * chain fetch, no second report) until the user accepts the identity, another key arrives, the identity mode
+     * changes or the verdict is older than `PENDING_VERDICT_TTL_MS`: every receive path resolves pending keys, so
+     * one changed contact would otherwise cost a chain fetch and a report per message. A verdict cannot change by
+     * itself: a rotation reaches the server before the key is used, so a key the chain does not vouch for stays
+     * unvouched, and a chain that does vouch for the key, fetched by any path for the same address, clears the
+     * pending key in the library's record. The age limit is a guard for the case that order is ever broken, and
+     * for an `invalid` verdict from a chain the server served damaged.
+     */
+    private judgedPendingKeys = new Map<string, { key: string; status: IdentityStatus; userId: string; judgedAt: number }>();
+    /** The clock the verdicts' age is measured with; tests replace it. */
+    private now: () => number = () => Date.now();
+    /** Users whose change was reported through `onIdentityChanged` in this process: one report per user, until accepted. */
+    private reportedChanges = new Set<string>();
 
     constructor(StickProtocol: StickProtocol, data: StickProtocolHandlersData) {
         this.StickProtocol = StickProtocol;
@@ -245,9 +263,24 @@ export default class StickProtocolHandlers {
         this.onIdentityChanged = data.onIdentityChanged;
     }
 
-    /** The identity mode the server serves (`get-app-settings`, the login bundle); the app sets it at start-up. */
+    /**
+     * The identity mode the server serves (`get-app-settings`, the login bundle); the app sets it at start-up. A
+     * change of mode forgets what was judged and reported under the old one, so a change judged while reports were
+     * off is judged and reported again under a mode that reports.
+     */
     setIdentityMode(mode: IdentityMode) {
+        if (mode !== this.identityMode) {
+            this.judgedPendingKeys.clear();
+            this.reportedChanges.clear();
+        }
         this.identityMode = mode;
+    }
+
+    /** Tells the integrator about a change once per user (until `acceptIdentity`), and not at all in mode `off`. */
+    private reportChange(userId: string, status: 'changed' | 'invalid') {
+        if (this.identityMode === 'off' || this.reportedChanges.has(userId)) return;
+        this.reportedChanges.add(userId);
+        this.onIdentityChanged?.(userId, status);
     }
 
     /**
@@ -269,7 +302,7 @@ export default class StickProtocolHandlers {
             const status: IdentityStatus = endsAtBundleKey ? await this.StickProtocol.trustIdentity(address, chain) : 'invalid';
             if (status === 'pinned' || status === 'trusted') continue;
             if (this.identityMode === 'off') return;
-            this.onIdentityChanged?.(memberId, status);
+            this.reportChange(memberId, status);
             if (this.identityMode === 'enforce') throw new IdentityChangedError(memberId, status);
             return;
         }
@@ -303,6 +336,11 @@ export default class StickProtocolHandlers {
         const pending = await this.StickProtocol.pendingIdentityChanges();
         for (const entry of pending) {
             if (alreadyJudged[entry.userId]) continue;  // judged earlier in the same operation: one report per call
+            const judged = this.judgedPendingKeys.get(entry.userId);
+            if (judged && judged.key === entry.key && this.now() - judged.judgedAt < PENDING_VERDICT_TTL_MS) {
+                statuses[entry.userId] = judged.status;  // the same key, judged before: the verdict stands without a fetch
+                continue;
+            }
             const mapped = userIdByOneTimeId[entry.userId];
             if (mapped) this.unmappedPendingAddresses.delete(entry.userId);
             else if (this.unmappedPendingAddresses.has(entry.userId)) continue;
@@ -314,7 +352,12 @@ export default class StickProtocolHandlers {
             }
             const status = await this.StickProtocol.trustIdentity(entry.userId, chain);
             statuses[entry.userId] = status;
-            if ((status === 'changed' || status === 'invalid') && this.identityMode !== 'off') this.onIdentityChanged?.(userId, status);
+            if (status === 'changed' || status === 'invalid') {
+                this.judgedPendingKeys.set(entry.userId, { key: entry.key, status, userId, judgedAt: this.now() });
+                this.reportChange(userId, status);
+            } else {
+                this.judgedPendingKeys.delete(entry.userId);
+            }
         }
         return statuses;
     }
@@ -342,7 +385,7 @@ export default class StickProtocolHandlers {
         const userStatus = await this.StickProtocol.trustIdentity(userId, chain);
         const status = await this.StickProtocol.trustIdentity(oneTimeId, chain);
         const worst: IdentityStatus = status === 'changed' || status === 'invalid' ? status : userStatus;
-        if ((worst === 'changed' || worst === 'invalid') && this.identityMode !== 'off') this.onIdentityChanged?.(userId, worst);
+        if (worst === 'changed' || worst === 'invalid') this.reportChange(userId, worst);
         return worst;
     }
 
@@ -350,7 +393,15 @@ export default class StickProtocolHandlers {
     async acceptIdentity(userId: string): Promise<boolean> {
         const chain = await this.fetchIdentityKeyChain(userId);
         if (chain.length === 0) return false;
-        return this.StickProtocol.acceptIdentity(userId, chain);
+        const accepted = await this.StickProtocol.acceptIdentity(userId, chain);
+        if (accepted) {
+            // A later change of this user's key is judged and reported afresh.
+            this.reportedChanges.delete(userId);
+            for (const [address, judged] of Array.from(this.judgedPendingKeys)) {
+                if (judged.userId === userId || address === userId) this.judgedPendingKeys.delete(address);
+            }
+        }
+        return accepted;
     }
 
     /**

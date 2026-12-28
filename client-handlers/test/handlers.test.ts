@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import StickProtocolHandlers, { IdentityChangedError, StickProtocolHandlersError } from '../src/StickProtocolHandlers';
+import StickProtocolHandlers, { IdentityChangedError, PENDING_VERDICT_TTL_MS, StickProtocolHandlersError } from '../src/StickProtocolHandlers';
 
 const STICK_ID = '5a71cdda-77d0-40ab-b232-2898880625620';
 const USER = 'c4f6e0e2-5d6b-4f3b-9d0a-0f1e2d3c4b5a';
@@ -461,6 +461,122 @@ test('keys that arrived in messages are judged against the fetched chain after a
     assert.equal(await sph.acceptIdentity('gone'), false);
     // A chain response without a list is a typed error.
     await assert.rejects(handlers(fakeAxios({ '/api/fetch-ik-chain/': () => ({ chain: 'nope' }) }), protocol).fetchIdentityKeyChain(OTHER), StickProtocolHandlersError);
+});
+
+test('a pending key judged a change is fetched and reported once, until the user accepts the identity', async () => {
+    const reported: string[] = [];
+    let pendingKey = 'KA';
+    const protocol = fakeProtocol({
+        sessionExists: async () => true,
+        pendingIdentityChanges: async () => [{ userId: OTHER, key: pendingKey }],
+        trustIdentity: async () => 'changed',
+    });
+    const axios = fakeAxios({ '/api/fetch-ik-chain/': chainFor });
+    const sph = handlers(axios, protocol, { onIdentityChanged: (u: string, st: string) => reported.push(`${u}:${st}`) });
+    const chainFetches = () => axios.calls.filter((c) => c.url.endsWith('/api/fetch-ik-chain/')).length;
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    assert.deepEqual(await sph.resolvePendingIdentityChanges(), { [OTHER]: 'changed' }, 'the verdict is still returned');
+    assert.equal(chainFetches(), 1, 'one chain fetch for the same pending key');
+    assert.deepEqual(reported, [`${OTHER}:changed`], 'one report');
+    // Another key from the same contact is judged afresh, but the user is not told twice.
+    pendingKey = 'KB';
+    await sph.resolvePendingIdentityChanges();
+    assert.equal(chainFetches(), 2);
+    assert.deepEqual(reported, [`${OTHER}:changed`]);
+    // Accepting the identity clears both: a later change is judged and reported again.
+    assert.equal(await sph.acceptIdentity(OTHER), true);
+    await sph.resolvePendingIdentityChanges();
+    assert.equal(chainFetches(), 4, 'the accept fetched the chain, then the pending key was judged again');
+    assert.deepEqual(reported, [`${OTHER}:changed`, `${OTHER}:changed`]);
+    // In mode off nothing is reported, and the verdict is still cached.
+    const quiet: string[] = [];
+    const off = handlers(fakeAxios({ '/api/fetch-ik-chain/': chainFor }), protocol, { identityMode: 'off', onIdentityChanged: (u: string) => quiet.push(u) });
+    await off.resolvePendingIdentityChanges();
+    await off.resolvePendingIdentityChanges();
+    assert.deepEqual(quiet, []);
+});
+
+test('a change is reported once per user on the bundle path too, and once per process until accepted', async () => {
+    const reported: string[] = [];
+    const protocol = fakeProtocol({ trustIdentity: async () => 'changed' });
+    const sph = handlers(fakeAxios({ '/api/fetch-pkb/': () => chainBundle('K7'), '/api/upload-sk/': () => ({}), '/api/fetch-ik-chain/': chainFor }), protocol,
+        { onIdentityChanged: (u: string, st: string) => reported.push(`${u}:${st}`) });
+    await sph.uploadPendingKey(OTHER, STICK_ID, 'user');
+    await sph.uploadPendingKey(OTHER, STICK_ID, 'user');
+    assert.deepEqual(reported, [`${OTHER}:changed`], 'the second bundle for the same user is judged but not reported again');
+    assert.equal(protocol.log.filter((l: string) => l === 'initPairwiseSession').length, 2, 'the sessions are still built');
+    assert.equal(await sph.acceptIdentity(OTHER), true);
+    await sph.uploadPendingKey(OTHER, STICK_ID, 'user');
+    assert.deepEqual(reported, [`${OTHER}:changed`, `${OTHER}:changed`], 'reported again after the user accepted');
+});
+
+test('in mode enforce a cached verdict still refuses the standard-key send, without another chain fetch', async () => {
+    const reported: string[] = [];
+    const protocol = fakeProtocol({
+        pairwiseSessionExists: async () => true,
+        sessionExists: async () => true,
+        pendingIdentityChanges: async () => [{ userId: 'otid-b', key: 'M' }],
+        trustIdentity: async () => 'changed',
+    });
+    const axios = fakeAxios({ '/api/fetch-ik-chain/': chainFor, '/api/fetch-uploaded-sks/': () => ({ members: {} }), '/api/upload-standard-sks/': () => ({}) });
+    const sph = handlers(axios, protocol, { identityMode: 'enforce', onIdentityChanged: (u: string, st: string) => reported.push(`${u}:${st}`) });
+    const chainFetches = () => axios.calls.filter((c) => c.url.endsWith('/api/fetch-ik-chain/')).length;
+    const send = () => sph.checkStandardSessionKeys('g1', STICK_ID, [{ id: OTHER, oneTimeId: 'otid-b' }]);
+    await assert.rejects(send, (e: any) => e instanceof IdentityChangedError && e.userId === OTHER);
+    await assert.rejects(send, (e: any) => e instanceof IdentityChangedError && e.userId === OTHER);
+    assert.equal(chainFetches(), 1, 'the verdict is reused');
+    assert.deepEqual(reported, [`${OTHER}:changed`]);
+    assert.equal(axios.calls.some((c) => c.url.endsWith('/api/upload-standard-sks/')), false);
+});
+
+test('a change of identity mode forgets the judged keys, so a change judged while off is reported under warn', async () => {
+    const reported: string[] = [];
+    const protocol = fakeProtocol({
+        sessionExists: async () => true,
+        pendingIdentityChanges: async () => [{ userId: OTHER, key: 'KA' }],
+        trustIdentity: async () => 'changed',
+    });
+    const axios = fakeAxios({ '/api/fetch-ik-chain/': chainFor });
+    const sph = handlers(axios, protocol, { identityMode: 'off', onIdentityChanged: (u: string, st: string) => reported.push(`${u}:${st}`) });
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    assert.deepEqual(reported, []);
+    sph.setIdentityMode('warn');
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    assert.deepEqual(reported, [`${OTHER}:changed`]);
+    assert.equal(axios.calls.filter((c) => c.url.endsWith('/api/fetch-ik-chain/')).length, 2, 'judged again under the new mode');
+    sph.setIdentityMode('warn');
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    assert.deepEqual(reported, [`${OTHER}:changed`], 'the same mode set again changes nothing');
+});
+
+test('a cached verdict is judged again after its age limit, and a chain that now vouches for the key clears it', async () => {
+    const reported: string[] = [];
+    let verdict: any = 'changed';
+    let pending: any[] = [{ userId: OTHER, key: 'KA' }];
+    const protocol = fakeProtocol({
+        sessionExists: async () => true,
+        pendingIdentityChanges: async () => pending,
+        trustIdentity: async () => verdict,
+    });
+    const axios = fakeAxios({ '/api/fetch-ik-chain/': chainFor });
+    const sph = handlers(axios, protocol, { onIdentityChanged: (u: string, st: string) => reported.push(`${u}:${st}`) });
+    let clock = 1_000_000;
+    (sph as any).now = () => clock;
+    const chainFetches = () => axios.calls.filter((c) => c.url.endsWith('/api/fetch-ik-chain/')).length;
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    clock += PENDING_VERDICT_TTL_MS - 1;
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    assert.equal(chainFetches(), 1, 'within the age limit the verdict stands');
+    // The server's chain now vouches for the key (the library returns trusted and clears the pending record).
+    clock += 2;
+    verdict = 'trusted';
+    assert.deepEqual(await sph.resolvePendingIdentityChanges(), { [OTHER]: 'trusted' });
+    assert.equal(chainFetches(), 2, 'judged again once the verdict is old');
+    pending = [];
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    assert.equal(chainFetches(), 2);
+    assert.deepEqual(reported, [`${OTHER}:changed`], 'the earlier change was reported once; a trusted verdict reports nothing');
 });
 
 test('the safety number hands this account\'s own chain to the library, which checks it against the device\'s keys', async () => {
