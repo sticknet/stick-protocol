@@ -463,6 +463,40 @@ test('keys that arrived in messages are judged against the fetched chain after a
     await assert.rejects(handlers(fakeAxios({ '/api/fetch-ik-chain/': () => ({ chain: 'nope' }) }), protocol).fetchIdentityKeyChain(OTHER), StickProtocolHandlersError);
 });
 
+test('a pending key judged a change is fetched and reported once, until the user accepts the identity', async () => {
+    const reported: string[] = [];
+    let pendingKey = 'KA';
+    const protocol = fakeProtocol({
+        sessionExists: async () => true,
+        pendingIdentityChanges: async () => [{ userId: OTHER, key: pendingKey }],
+        trustIdentity: async () => 'changed',
+    });
+    const axios = fakeAxios({ '/api/fetch-ik-chain/': chainFor });
+    const sph = handlers(axios, protocol, { onIdentityChanged: (u: string, st: string) => reported.push(`${u}:${st}`) });
+    const chainFetches = () => axios.calls.filter((c) => c.url.endsWith('/api/fetch-ik-chain/')).length;
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    assert.deepEqual(await sph.resolvePendingIdentityChanges(), { [OTHER]: 'changed' }, 'the verdict is still returned');
+    assert.equal(chainFetches(), 1, 'one chain fetch for the same pending key');
+    assert.deepEqual(reported, [`${OTHER}:changed`], 'one report');
+    // Another key from the same contact is judged afresh, but the user is not told twice.
+    pendingKey = 'KB';
+    await sph.resolvePendingIdentityChanges();
+    assert.equal(chainFetches(), 2);
+    assert.deepEqual(reported, [`${OTHER}:changed`]);
+    // Accepting the identity clears both: a later change is judged and reported again.
+    assert.equal(await sph.acceptIdentity(OTHER), true);
+    await sph.resolvePendingIdentityChanges();
+    assert.equal(chainFetches(), 4, 'the accept fetched the chain, then the pending key was judged again');
+    assert.deepEqual(reported, [`${OTHER}:changed`, `${OTHER}:changed`]);
+    // In mode off nothing is reported, and the verdict is still cached.
+    const quiet: string[] = [];
+    const off = handlers(fakeAxios({ '/api/fetch-ik-chain/': chainFor }), protocol, { identityMode: 'off', onIdentityChanged: (u: string) => quiet.push(u) });
+    await off.resolvePendingIdentityChanges();
+    await off.resolvePendingIdentityChanges();
+    assert.deepEqual(quiet, []);
+});
+
 test('the safety number hands this account\'s own chain to the library, which checks it against the device\'s keys', async () => {
     const protocol = fakeProtocol({ safetyNumber: async (own: any[], userId: string) => `${own.map((e) => e.public).join('>')}/${userId}` });
     const axios = fakeAxios({ '/api/fetch-ik-chain/': (call) => ({ chain: [
