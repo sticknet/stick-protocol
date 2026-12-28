@@ -128,7 +128,7 @@ it only from foreground flows.
 podspec is not at the repository root, which a `:git` reference would need, so point at the file itself:
 
 ```
-pod 'StickProtocolLib', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.2/ios/StickProtocol/StickProtocolLib.podspec'
+pod 'StickProtocolLib', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.3/ios/StickProtocol/StickProtocolLib.podspec'
 pod 'YapDatabase/SQLCipher', :git => 'https://github.com/signalapp/YapDatabase.git', branch: 'signal-release', :modular_headers => true
 ```
 

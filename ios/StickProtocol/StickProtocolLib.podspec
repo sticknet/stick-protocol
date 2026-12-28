@@ -1,7 +1,7 @@
 Pod::Spec.new do |spec|
 
   spec.name         = "StickProtocolLib"
-  spec.version      = "1.3.2"
+  spec.version      = "1.3.3"
   spec.summary      = "End-to-End Encryption Protocol Tailored For Social Network Platforms"
   spec.swift_version = "5.0"
 
@@ -43,5 +43,7 @@ Pod::Spec.new do |spec|
   # The dependency edge is what gives this target YapDatabase's module map. The fork it resolves to is chosen by
   # the consuming Podfile, which declares the signal-release branch from git, as ios_installation.md shows.
   spec.dependency 'YapDatabase/SQLCipher'
+  # SPLogs.h logs through CocoaLumberjack; YapDatabase brings it too, but the import is this library's own.
+  spec.dependency 'CocoaLumberjack'
 
 end
