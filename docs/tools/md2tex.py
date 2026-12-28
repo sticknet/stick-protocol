@@ -70,6 +70,9 @@ while i < len(src):
             tex.append(b)
         tex.append(r'\end{Verbatim}' + '\n')
         continue
+    if line.startswith('### '):
+        flush_para(buf)
+        tex.append(r'\subsection*{' + inline(line[4:].strip()) + '}\n'); i += 1; continue
     if line.startswith('## '):
         flush_para(buf)
         h = line[3:].strip()
@@ -133,6 +136,8 @@ doc = r'''\documentclass[11pt,a4paper]{article}
 \setlength{\parskip}{6pt}
 \usepackage{titlesec}
 \titleformat{\section}{\large\bfseries}{}{0pt}{}
+\titleformat{\subsection}{\normalsize\bfseries}{}{0pt}{}
+\titlespacing*{\subsection}{0pt}{10pt}{2pt}
 \titlespacing*{\section}{0pt}{14pt}{4pt}
 \begin{document}
 \begin{center}
