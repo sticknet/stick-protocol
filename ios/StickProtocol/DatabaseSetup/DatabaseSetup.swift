@@ -10,7 +10,7 @@
 //
 
 import Foundation
-// The library as a built module (the pod's Swift module is StickProtocolLib since 1.3.1, StickProtocol before);
+// The library as a built module (the pod's Swift module is StickProtocol; it was StickProtocolLib from 1.3.1 to 1.3.3);
 // neither import is needed when the library's sources are copied into the app target.
 #if canImport(StickProtocolLib)
 import StickProtocolLib

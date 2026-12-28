@@ -101,7 +101,7 @@ The <a href="https://github.com/sticknet/stick-protocol/blob/main/client-handler
 TypeScript class</a> contains full usage documentation.
 
 ```
-yarn add stick-protocol-handlers@1.4.0
+yarn add stick-protocol-handlers@1.4.1
 ```
 
 ## Verification Tests

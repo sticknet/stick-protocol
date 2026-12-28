@@ -1,5 +1,17 @@
 # Changelog (iOS library)
 
+## 1.3.4
+
+Released December 2026 (tag `ios-1.3.4`; iOS only, the Android library stays at 1.3.2). The pod and its Swift module
+are `StickProtocol` again.
+
+Changed
+- The pod is `StickProtocol` (`ios/StickProtocol/StickProtocol.podspec`) and so is its Swift module: `import
+  StickProtocol`, as the Xcode project's framework target has always been named. From 1.3.1 to 1.3.3 both were
+  `StickProtocolLib`, to leave the name to an integrator's own module; an integrator's bridging module takes another
+  name instead (Sticknet's Expo module is `ExpoStickProtocol`). The umbrella header is `StickProtocol.h` in `Main`,
+  which now imports every public header; `StickProtocolLib.h` from 1.3.3 is gone.
+
 ## 1.3.3
 
 Released December 2026 (tag `ios-1.3.3`; iOS only, the Android library stays at 1.3.2). The pod as a dependency.
