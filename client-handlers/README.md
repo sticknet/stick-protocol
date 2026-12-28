@@ -113,7 +113,7 @@ serves (`identityMode` in `get-app-settings`, `warn` at release): `off` accepts 
 `IdentityChangedError`. `enforce` refuses the operations that build a session towards the contact (sending); a
 message that already arrived under a changed key is decrypted and reported, as in Signal. A change is reported
 once per user per process, and a pending key judged a change is not fetched or judged again until the user accepts
-the identity, another key arrives or the identity mode changes (1.4.1). The record is updated in
+the identity, another key arrives, the identity mode changes or the verdict is ten minutes old (1.4.1). The record is updated in
 every mode, so a later switch to `enforce` judges against what the device has seen. When the user accepts a change,
 `acceptIdentity(userId)` makes the chain's start the contact's new root; `safetyNumber(userId)` gives the 60 digits
 a safety-number screen shows, the same on both sides and unchanged by rotations (the own half comes from the

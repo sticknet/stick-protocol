@@ -7,8 +7,9 @@ Released 28 December 2026 (tag `handlers-1.4.1`).
 Changed
 - A pending identity key the library judged `changed` or `invalid` is judged once: the same key is not fetched
   or reported again until the user accepts the identity (`acceptIdentity`), another key arrives from that
-  contact or the identity mode changes, and `onIdentityChanged` is called once per user per process across the
-  bundle, pending-key and one-time-session paths. Before, every receive path fetched the contact's chain and reported the same change
+  contact, the identity mode changes or the verdict is ten minutes old (`PENDING_VERDICT_TTL_MS`), and
+  `onIdentityChanged` is called once per user per process across the bundle, pending-key and one-time-session
+  paths. Before, every receive path fetched the contact's chain and reported the same change
   again, so one changed contact meant a report per message, and a fresh login (where every sender key's prekey
   message is met again) a report per contact and message. The verdict a caller receives is unchanged; in mode
   `enforce` a changed member is still refused on every attempt.

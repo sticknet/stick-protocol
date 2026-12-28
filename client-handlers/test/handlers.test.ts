@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import StickProtocolHandlers, { IdentityChangedError, StickProtocolHandlersError } from '../src/StickProtocolHandlers';
+import StickProtocolHandlers, { IdentityChangedError, PENDING_VERDICT_TTL_MS, StickProtocolHandlersError } from '../src/StickProtocolHandlers';
 
 const STICK_ID = '5a71cdda-77d0-40ab-b232-2898880625620';
 const USER = 'c4f6e0e2-5d6b-4f3b-9d0a-0f1e2d3c4b5a';
@@ -548,6 +548,35 @@ test('a change of identity mode forgets the judged keys, so a change judged whil
     sph.setIdentityMode('warn');
     await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
     assert.deepEqual(reported, [`${OTHER}:changed`], 'the same mode set again changes nothing');
+});
+
+test('a cached verdict is judged again after its age limit, and a chain that now vouches for the key clears it', async () => {
+    const reported: string[] = [];
+    let verdict: any = 'changed';
+    let pending: any[] = [{ userId: OTHER, key: 'KA' }];
+    const protocol = fakeProtocol({
+        sessionExists: async () => true,
+        pendingIdentityChanges: async () => pending,
+        trustIdentity: async () => verdict,
+    });
+    const axios = fakeAxios({ '/api/fetch-ik-chain/': chainFor });
+    const sph = handlers(axios, protocol, { onIdentityChanged: (u: string, st: string) => reported.push(`${u}:${st}`) });
+    let clock = 1_000_000;
+    (sph as any).now = () => clock;
+    const chainFetches = () => axios.calls.filter((c) => c.url.endsWith('/api/fetch-ik-chain/')).length;
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    clock += PENDING_VERDICT_TTL_MS - 1;
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    assert.equal(chainFetches(), 1, 'within the age limit the verdict stands');
+    // The server's chain now vouches for the key (the library returns trusted and clears the pending record).
+    clock += 2;
+    verdict = 'trusted';
+    assert.deepEqual(await sph.resolvePendingIdentityChanges(), { [OTHER]: 'trusted' });
+    assert.equal(chainFetches(), 2, 'judged again once the verdict is old');
+    pending = [];
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    assert.equal(chainFetches(), 2);
+    assert.deepEqual(reported, [`${OTHER}:changed`], 'the earlier change was reported once; a trusted verdict reports nothing');
 });
 
 test('the safety number hands this account\'s own chain to the library, which checks it against the device\'s keys', async () => {

@@ -220,6 +220,9 @@ function isNotFound(error: any): boolean {
     return isObject(error) && isObject(error.response) && error.response.status === 404;
 }
 
+/** How long a `changed` or `invalid` verdict on a pending key stands before the key is judged again. */
+export const PENDING_VERDICT_TTL_MS = 10 * 60 * 1000;
+
 export default class StickProtocolHandlers {
     StickProtocol: StickProtocol;
     axios: any;
@@ -234,11 +237,17 @@ export default class StickProtocolHandlers {
     private unmappedPendingAddresses = new Set<string>();
     /**
      * Pending keys the library judged `changed` or `invalid`, by address. The same key is not judged again (no
-     * chain fetch, no second report) until the user accepts the identity, another key arrives or the identity mode
-     * changes: every receive path resolves pending keys, so one changed contact would otherwise cost a chain fetch
-     * and a report per message.
+     * chain fetch, no second report) until the user accepts the identity, another key arrives, the identity mode
+     * changes or the verdict is older than `PENDING_VERDICT_TTL_MS`: every receive path resolves pending keys, so
+     * one changed contact would otherwise cost a chain fetch and a report per message. A verdict cannot change by
+     * itself: a rotation reaches the server before the key is used, so a key the chain does not vouch for stays
+     * unvouched, and a chain that does vouch for the key, fetched by any path for the same address, clears the
+     * pending key in the library's record. The age limit is a guard for the case that order is ever broken, and
+     * for an `invalid` verdict from a chain the server served damaged.
      */
-    private judgedPendingKeys = new Map<string, { key: string; status: IdentityStatus; userId: string }>();
+    private judgedPendingKeys = new Map<string, { key: string; status: IdentityStatus; userId: string; judgedAt: number }>();
+    /** The clock the verdicts' age is measured with; tests replace it. */
+    private now: () => number = () => Date.now();
     /** Users whose change was reported through `onIdentityChanged` in this process: one report per user, until accepted. */
     private reportedChanges = new Set<string>();
 
@@ -328,7 +337,7 @@ export default class StickProtocolHandlers {
         for (const entry of pending) {
             if (alreadyJudged[entry.userId]) continue;  // judged earlier in the same operation: one report per call
             const judged = this.judgedPendingKeys.get(entry.userId);
-            if (judged && judged.key === entry.key) {
+            if (judged && judged.key === entry.key && this.now() - judged.judgedAt < PENDING_VERDICT_TTL_MS) {
                 statuses[entry.userId] = judged.status;  // the same key, judged before: the verdict stands without a fetch
                 continue;
             }
@@ -344,7 +353,7 @@ export default class StickProtocolHandlers {
             const status = await this.StickProtocol.trustIdentity(entry.userId, chain);
             statuses[entry.userId] = status;
             if (status === 'changed' || status === 'invalid') {
-                this.judgedPendingKeys.set(entry.userId, { key: entry.key, status, userId });
+                this.judgedPendingKeys.set(entry.userId, { key: entry.key, status, userId, judgedAt: this.now() });
                 this.reportChange(userId, status);
             } else {
                 this.judgedPendingKeys.delete(entry.userId);
