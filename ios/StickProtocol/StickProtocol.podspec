@@ -1,7 +1,7 @@
 Pod::Spec.new do |spec|
 
-  spec.name         = "StickProtocolLib"
-  spec.version      = "1.3.3"
+  spec.name         = "StickProtocol"
+  spec.version      = "1.3.4"
   spec.summary      = "End-to-End Encryption Protocol Tailored For Social Network Platforms"
   spec.swift_version = "5.0"
 
@@ -14,9 +14,9 @@ Pod::Spec.new do |spec|
   spec.author       = { "Omar Basem" => "founder@sticknet.org" }
 
   spec.ios.deployment_target = "15.0"
-  # The Swift module is `StickProtocolLib`, distinct from an integrator's own `StickProtocol` module (Sticknet's
-  # Expo module is one), so both can be linked into one app: `import StickProtocolLib`.
-  spec.module_name  = "StickProtocolLib"
+  # The Swift module is `StickProtocol` (`import StickProtocol`), as the Xcode project's framework target has always
+  # been named. From 1.3.1 to 1.3.3 the pod was `StickProtocolLib`, to leave the name to an integrator's own module;
+  # since 1.3.4 an integrator's bridging module takes another name instead (Sticknet's is `ExpoStickProtocol`).
 
   # Built from the repository at the matching tag. Until 1.3.0 the podspec fetched a prebuilt framework from a
   # file-sharing link, which nothing tied to a commit of this repository.

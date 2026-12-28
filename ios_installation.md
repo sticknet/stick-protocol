@@ -1,30 +1,31 @@
 # iOS installation guide
 
-The library is consumed as the `StickProtocolLib` CocoaPod, built from this repository at a tag (since 1.3.3; this
-is how Sticknet's own app takes it). It needs iOS 15 or later, CocoaPods with static frameworks, an app group, and
+The library is consumed as the `StickProtocol` CocoaPod, built from this repository at a tag (since 1.3.3; this is
+how Sticknet's own app takes it). It needs iOS 15 or later, CocoaPods with static frameworks, an app group, and
 the key database opened once at launch through the library.
 
 ## 1. Podfile
 
-`ios/StickProtocol/StickProtocolLib.podspec` is not at the repository root, which a `:git` reference would need, so
+`ios/StickProtocol/StickProtocol.podspec` is not at the repository root, which a `:git` reference would need, so
 name the file itself; its `source` points the pod at the same tag. The podspec depends on `YapDatabase/SQLCipher`,
 and the second line makes that resolve to the signal-release fork the library is built against.
 
 ```ruby
 use_frameworks! :linkage => :static
 
-pod 'StickProtocolLib', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.3/ios/StickProtocol/StickProtocolLib.podspec'
+pod 'StickProtocol', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.4/ios/StickProtocol/StickProtocol.podspec'
 pod 'YapDatabase/SQLCipher', :git => 'https://github.com/signalapp/YapDatabase.git', branch: 'signal-release', :modular_headers => true
 ```
 
 Run `pod install`. Everything else the library needs (libsignal, SQLCipher, Argon2, CryptoSwift, Mantle,
-SimpleKeychain, CocoaLumberjack) comes with the pod. The Swift module is `StickProtocolLib`:
+SimpleKeychain, CocoaLumberjack) comes with the pod. The Swift module is `StickProtocol`:
 
 ```swift
-import StickProtocolLib
+import StickProtocol
 ```
 
-(It was `StickProtocol` before 1.3.1, which collided with an integrator's own module of that name.) The podspec passes
+(From 1.3.1 to 1.3.3 the pod and module were `StickProtocolLib`; give your own bridging module another name instead,
+as Sticknet's `ExpoStickProtocol` does.) The podspec passes
 the `SQLITE_HAS_CODEC` define to Swift so the key database's cipher options compile; an app whose own Swift opens the
 database with YapDatabase's cipher options needs the same flag (`-Xcc -DSQLITE_HAS_CODEC`) on that target.
 
