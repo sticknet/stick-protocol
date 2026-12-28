@@ -6,7 +6,8 @@
 //  Swift's generated interface header for this module imports it whenever the module's @objc API uses one of the
 //  library's own Objective-C types, so a consumer that imports the module through CocoaPods needs it to exist: the
 //  umbrella CocoaPods generates is named differently. It imports every public header; the *_Internal.h headers
-//  stay private.
+//  stay private. A new public header is added here as well: a Swift consumer sees every header through the
+//  CocoaPods umbrella regardless, an Objective-C consumer only what this file imports.
 //
 
 #import <Foundation/Foundation.h>
