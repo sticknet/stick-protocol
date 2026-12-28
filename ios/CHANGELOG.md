@@ -1,5 +1,17 @@
 # Changelog (iOS library)
 
+## 1.3.3
+
+Released December 2026 (tag `ios-1.3.3`; iOS only, the Android library stays at 1.3.2). The pod as a dependency.
+
+Fixed
+- `StickProtocolLib.h`, the umbrella header named after the module. Swift's generated interface header for the
+  module imports `<StickProtocolLib/StickProtocolLib.h>` because the module's `@objc` API uses the library's own
+  Objective-C types, and CocoaPods names the umbrella it generates differently, so an app that depended on the pod
+  could not build the module (`'StickProtocolLib/StickProtocolLib.h' file not found`). Sticknet's Expo module is
+  the first consumer of the pod; until now it compiled a copy of the sources instead.
+- The podspec declares `CocoaLumberjack`, which `SPLogs.h` imports, instead of relying on YapDatabase bringing it.
+
 ## 1.3.2
 
 Released December 2026 (tags `1.3.2` for Android, `ios-1.3.2` for iOS). Two additions the app's audit release needs

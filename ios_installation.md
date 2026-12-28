@@ -1,7 +1,9 @@
 # iOS installation guide
 
-Xcode version 14 and above have problems compiling some of the internal libraries of the Stick Protocol when installed
-as a pod framework. Instead, follow the below steps to add the Stick Protocol into your iOS project.
+Since 1.3.3 the library is consumed as the `StickProtocolLib` pod, built from this repository at a tag: see
+"Consuming the library as a pod" below, which is the route Sticknet's own app takes. The steps that follow add the
+sources to a project by hand instead, for projects that prefer that; both routes need the Podfile entries and the
+database setup described here.
 
 1. Clone the Stick Protocol repository (outside of your project directory):
 
@@ -128,7 +130,7 @@ it only from foreground flows.
 podspec is not at the repository root, which a `:git` reference would need, so point at the file itself:
 
 ```
-pod 'StickProtocolLib', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.2/ios/StickProtocol/StickProtocolLib.podspec'
+pod 'StickProtocolLib', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.3/ios/StickProtocol/StickProtocolLib.podspec'
 pod 'YapDatabase/SQLCipher', :git => 'https://github.com/signalapp/YapDatabase.git', branch: 'signal-release', :modular_headers => true
 ```
 
