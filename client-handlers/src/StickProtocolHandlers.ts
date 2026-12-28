@@ -234,8 +234,9 @@ export default class StickProtocolHandlers {
     private unmappedPendingAddresses = new Set<string>();
     /**
      * Pending keys the library judged `changed` or `invalid`, by address. The same key is not judged again (no
-     * chain fetch, no second report) until the user accepts the identity or another key arrives: every receive
-     * path resolves pending keys, so one changed contact would otherwise cost a chain fetch and a report per message.
+     * chain fetch, no second report) until the user accepts the identity, another key arrives or the identity mode
+     * changes: every receive path resolves pending keys, so one changed contact would otherwise cost a chain fetch
+     * and a report per message.
      */
     private judgedPendingKeys = new Map<string, { key: string; status: IdentityStatus; userId: string }>();
     /** Users whose change was reported through `onIdentityChanged` in this process: one report per user, until accepted. */
@@ -253,8 +254,16 @@ export default class StickProtocolHandlers {
         this.onIdentityChanged = data.onIdentityChanged;
     }
 
-    /** The identity mode the server serves (`get-app-settings`, the login bundle); the app sets it at start-up. */
+    /**
+     * The identity mode the server serves (`get-app-settings`, the login bundle); the app sets it at start-up. A
+     * change of mode forgets what was judged and reported under the old one, so a change judged while reports were
+     * off is judged and reported again under a mode that reports.
+     */
     setIdentityMode(mode: IdentityMode) {
+        if (mode !== this.identityMode) {
+            this.judgedPendingKeys.clear();
+            this.reportedChanges.clear();
+        }
         this.identityMode = mode;
     }
 

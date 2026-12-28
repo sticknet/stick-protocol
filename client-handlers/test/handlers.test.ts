@@ -497,6 +497,59 @@ test('a pending key judged a change is fetched and reported once, until the user
     assert.deepEqual(quiet, []);
 });
 
+test('a change is reported once per user on the bundle path too, and once per process until accepted', async () => {
+    const reported: string[] = [];
+    const protocol = fakeProtocol({ trustIdentity: async () => 'changed' });
+    const sph = handlers(fakeAxios({ '/api/fetch-pkb/': () => chainBundle('K7'), '/api/upload-sk/': () => ({}), '/api/fetch-ik-chain/': chainFor }), protocol,
+        { onIdentityChanged: (u: string, st: string) => reported.push(`${u}:${st}`) });
+    await sph.uploadPendingKey(OTHER, STICK_ID, 'user');
+    await sph.uploadPendingKey(OTHER, STICK_ID, 'user');
+    assert.deepEqual(reported, [`${OTHER}:changed`], 'the second bundle for the same user is judged but not reported again');
+    assert.equal(protocol.log.filter((l: string) => l === 'initPairwiseSession').length, 2, 'the sessions are still built');
+    assert.equal(await sph.acceptIdentity(OTHER), true);
+    await sph.uploadPendingKey(OTHER, STICK_ID, 'user');
+    assert.deepEqual(reported, [`${OTHER}:changed`, `${OTHER}:changed`], 'reported again after the user accepted');
+});
+
+test('in mode enforce a cached verdict still refuses the standard-key send, without another chain fetch', async () => {
+    const reported: string[] = [];
+    const protocol = fakeProtocol({
+        pairwiseSessionExists: async () => true,
+        sessionExists: async () => true,
+        pendingIdentityChanges: async () => [{ userId: 'otid-b', key: 'M' }],
+        trustIdentity: async () => 'changed',
+    });
+    const axios = fakeAxios({ '/api/fetch-ik-chain/': chainFor, '/api/fetch-uploaded-sks/': () => ({ members: {} }), '/api/upload-standard-sks/': () => ({}) });
+    const sph = handlers(axios, protocol, { identityMode: 'enforce', onIdentityChanged: (u: string, st: string) => reported.push(`${u}:${st}`) });
+    const chainFetches = () => axios.calls.filter((c) => c.url.endsWith('/api/fetch-ik-chain/')).length;
+    const send = () => sph.checkStandardSessionKeys('g1', STICK_ID, [{ id: OTHER, oneTimeId: 'otid-b' }]);
+    await assert.rejects(send, (e: any) => e instanceof IdentityChangedError && e.userId === OTHER);
+    await assert.rejects(send, (e: any) => e instanceof IdentityChangedError && e.userId === OTHER);
+    assert.equal(chainFetches(), 1, 'the verdict is reused');
+    assert.deepEqual(reported, [`${OTHER}:changed`]);
+    assert.equal(axios.calls.some((c) => c.url.endsWith('/api/upload-standard-sks/')), false);
+});
+
+test('a change of identity mode forgets the judged keys, so a change judged while off is reported under warn', async () => {
+    const reported: string[] = [];
+    const protocol = fakeProtocol({
+        sessionExists: async () => true,
+        pendingIdentityChanges: async () => [{ userId: OTHER, key: 'KA' }],
+        trustIdentity: async () => 'changed',
+    });
+    const axios = fakeAxios({ '/api/fetch-ik-chain/': chainFor });
+    const sph = handlers(axios, protocol, { identityMode: 'off', onIdentityChanged: (u: string, st: string) => reported.push(`${u}:${st}`) });
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    assert.deepEqual(reported, []);
+    sph.setIdentityMode('warn');
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    assert.deepEqual(reported, [`${OTHER}:changed`]);
+    assert.equal(axios.calls.filter((c) => c.url.endsWith('/api/fetch-ik-chain/')).length, 2, 'judged again under the new mode');
+    sph.setIdentityMode('warn');
+    await sph.canDecrypt('post', STICK_ID, OTHER, {}, () => {}, () => {});
+    assert.deepEqual(reported, [`${OTHER}:changed`], 'the same mode set again changes nothing');
+});
+
 test('the safety number hands this account\'s own chain to the library, which checks it against the device\'s keys', async () => {
     const protocol = fakeProtocol({ safetyNumber: async (own: any[], userId: string) => `${own.map((e) => e.public).join('>')}/${userId}` });
     const axios = fakeAxios({ '/api/fetch-ik-chain/': (call) => ({ chain: [
