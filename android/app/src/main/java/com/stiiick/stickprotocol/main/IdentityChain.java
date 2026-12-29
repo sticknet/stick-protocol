@@ -134,6 +134,15 @@ public final class IdentityChain {
     }
 
     /**
+     * Whether a pending key is accepted only on the server's word: the chain does not list it and the prior list
+     * does. The caller refuses that for a record the user verified, so that a key the server merely claims as
+     * the contact's never passes for a contact whose safety number was compared.
+     */
+    public static boolean pendingVouchedByPriorOnly(byte[] pending, List<Entry> chain, List<byte[]> prior) {
+        return pending != null && indexOf(chain, pending) < 0 && prior != null && contains(prior, pending);
+    }
+
+    /**
      * Whether a verified chain that reaches neither the pinned root nor the key in use is still this contact's
      * continuation, because the root or the key in use is among the keys the server serves as the contact's keys
      * before the chain: a record pinned before chaining existed, or from a message sealed under a key from before

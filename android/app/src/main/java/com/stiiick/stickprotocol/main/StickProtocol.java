@@ -1467,7 +1467,8 @@ public class StickProtocol {
      * As above, with `priorIdentityKeys` the keys the server serves beside the chain as the contact's keys the
      * chain does not reach (`prior_identity_keys`, server library 1.4.1; null or empty when it serves none). A
      * pending key found among them is accepted and cleared, as one the chain lists is: incoming material sealed
-     * under a key from before the chain. A record no chain has confirmed and the user has not verified, whose root
+     * under a key from before the chain, unless the user verified the contact, for whom a key only the list
+     * vouches for stays a change. A record no chain has confirmed and the user has not verified, whose root
      * or key in use is among them (pinned before chaining existed, or from a message under such a key), is
      * re-pinned to the chain, its start as the root and its end as the key in use. A record a chain has confirmed,
      * or the user has verified, is never re-pinned this way: the list is then a change like any other. Both on
@@ -1487,8 +1488,10 @@ public class StickProtocol {
             Integer keyId = record == null ? null : record.getKeyId();
             IdentityChain.Status status = IdentityChain.evaluate(root, lastSeen, keyId, pending, entries, prior);
             boolean continuation = status == IdentityChain.Status.TRUSTED && IdentityChain.continuesFromPrior(root, lastSeen, keyId, entries, prior);
-            if (continuation && record.getVerifiedStatus() == IdentityDatabase.VerifiedStatus.VERIFIED) {
-                // The user compared the safety number over this root: the server's word does not replace it.
+            boolean onPriorOnly = status == IdentityChain.Status.TRUSTED && (continuation || IdentityChain.pendingVouchedByPriorOnly(pending, entries, prior));
+            if (onPriorOnly && record.getVerifiedStatus() == IdentityDatabase.VerifiedStatus.VERIFIED) {
+                // The user compared the safety number with this contact: the server's word does not add to it, so
+                // a root or a sender key only the list vouches for is a change the user judges.
                 return IdentityChain.Status.CHANGED.wire();
             }
             IdentityChain.Entry last = entries.isEmpty() ? null : entries.get(entries.size() - 1);

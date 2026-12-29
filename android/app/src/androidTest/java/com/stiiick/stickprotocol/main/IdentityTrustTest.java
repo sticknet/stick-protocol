@@ -333,6 +333,10 @@ public class IdentityTrustTest {
         assertEquals(IdentityChain.Status.CHANGED, IdentityChain.evaluate(pOld, pOld, 5, null, chain, prior));
         assertFalse(IdentityChain.continuesFromPrior(pOld, pOld, 5, chain, prior));
         assertEquals("the pending-key case does not depend on the id", IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p1, 2, pOld, chain, prior));
+        assertTrue(IdentityChain.pendingVouchedByPriorOnly(pOld, chain, prior));
+        assertFalse("a key the chain lists is the chain's word", IdentityChain.pendingVouchedByPriorOnly(p1, chain, Arrays.asList(p1)));
+        assertFalse(IdentityChain.pendingVouchedByPriorOnly(pStranger, chain, prior));
+        assertFalse(IdentityChain.pendingVouchedByPriorOnly(null, chain, prior));
         assertEquals("a list naming another key is not the record's", IdentityChain.Status.CHANGED, IdentityChain.evaluate(pOld, pOld, null, null, chain, Arrays.asList(pStranger)));
         assertEquals("a continuation must verify too", IdentityChain.Status.INVALID, IdentityChain.evaluate(pOld, pOld, null, null, Arrays.asList(e0, link(2, k1, 1, stranger, "1700000001000")), prior));
         assertFalse(IdentityChain.continuesFromPrior(pOld, pOld, null, Arrays.asList(e0, link(2, k1, 1, stranger, "1700000001000")), prior));
@@ -382,6 +386,13 @@ public class IdentityTrustTest {
         assertEquals("again", stickProtocol.decryptStickyKey(PEER, before.seal(registration, 1, "again"), Preferences.getActiveIdentityKeyId(context)));
         assertEquals(beforePublic, stickProtocol.trustedIdentity(PEER).getString("pending"));
         assertEquals("changed", stickProtocol.trustIdentity(PEER, json(chain)));
+        // For a verified contact a key only the list vouches for stays a change: the server's word does not add
+        // to a compared safety number. Unverified, the list clears it.
+        stickProtocol.setIdentityVerified(PEER, true);
+        assertEquals("changed", stickProtocol.trustIdentity(PEER, json(chain), priorOf(before.identity)));
+        assertEquals(beforePublic, stickProtocol.trustedIdentity(PEER).getString("pending"));
+        assertTrue(stickProtocol.trustedIdentity(PEER).getBoolean("verified"));
+        stickProtocol.setIdentityVerified(PEER, false);
         assertEquals("trusted", stickProtocol.trustIdentity(PEER, json(chain), priorOf(before.identity)));
         trusted = stickProtocol.trustedIdentity(PEER);
         assertFalse(trusted.has("pending"));

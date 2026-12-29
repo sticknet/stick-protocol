@@ -10,7 +10,8 @@ carries an identity key no chain reaches.
 Added
 - `trustIdentity(userId:chain:priorIdentityKeys:)`: the keys the server serves beside the chain as the contact's
   keys the chain does not reach (`prior_identity_keys`, server library 1.4.1). A pending key found among them is
-  accepted and cleared, as one the chain lists is: incoming material sealed under a key from before the chain. A
+  accepted and cleared, as one the chain lists is: incoming material sealed under a key from before the chain,
+  unless the user verified the contact, for whom a key only the list vouches for stays `changed`. A
   record no chain has confirmed and the user has not verified, whose root or key in use is among them (pinned
   before chaining existed, or from a message under such a key), is re-pinned to the chain, its start as the root
   and its end as the key in use. A record a chain has confirmed (its key id known) or the user has verified is
