@@ -90,16 +90,21 @@ What the clients do with the list (Android 1.3.3, iOS 1.3.5, handlers 1.4.2):
   the end of the bundle's chain, and a chain that ends elsewhere is still treated as no chain. The handlers pass
   the list to the library with every chain they judge.
 - A record pinned before the chaining release, or pinned from a message under a key from before it, holds a root
-  the chain does not reach. When that root (or the key in use) is in the prior list, the chain is taken as the
-  contact's continuation: the chain's start becomes the root and its end the key in use, the verification flag
-  resets since the safety number changes with the root. Without the list such a record would be `changed` at
-  the first bundle after the release.
+  the chain does not reach. When that root (or the key in use) is in the prior list, and no chain has yet
+  confirmed the record (the clients keep the key id a chain named; a record pinned from a message or before the
+  release has none) and the user has not verified it, the chain is taken as the contact's continuation: the
+  chain's start becomes the root and its end the key in use. Without the list such a record would be `changed`
+  at the first bundle after the release. A record a chain has confirmed, or the user has verified, is never
+  re-rooted by the list: for it a chain that does not reach the root is `changed`, as before.
 
 What the list is worth: the server's word. A server can put any public key in a user's prior list and a receiver
 will then open incoming material sealed under it as the user's; that is the trust the chain's start already gets
 at first contact, applied to the past instead of the present, and it stops at incoming material: the list can
-never make a device seal anything to a key of the server's choosing. The list exists for the transition. Once the
-server shows no sender key sealed under an unchained identity key, the clients can stop reading it.
+never make a device seal anything to a key of the server's choosing. The one place the list touches a root is a
+record no chain has confirmed and the user has not verified, which the server could re-root once, on its word,
+as it could have chosen that root at first contact; after that the record is anchored to the chain. The list
+exists for the transition. Once the server shows no sender key sealed under an unchained identity key, the
+clients can stop reading it.
 
 ## Identity mode
 
