@@ -75,7 +75,18 @@ main StickProtocol java class file</a> has usage documentation as well. It inclu
 
 ### iOS
 
-Check iOS installation [guide](./ios_installation.md).
+Podfile (iOS 15 or later, static frameworks):
+
+```ruby
+use_frameworks! :linkage => :static
+
+pod 'StickProtocol', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.5/ios/StickProtocol/StickProtocol.podspec'
+pod 'YapDatabase/SQLCipher', :git => 'https://github.com/signalapp/YapDatabase.git', branch: 'signal-release', :modular_headers => true
+```
+
+Then `import StickProtocol`. The app needs the app group `group.<bundle id>`, also as a Keychain access group, and
+opens the key database once at launch, as in
+<a href="https://github.com/sticknet/stick-protocol/blob/main/ios/StickProtocol/DatabaseSetup/DatabaseSetup.swift">DatabaseSetup.swift</a>.
 
 The <a href="https://github.com/sticknet/stick-protocol/blob/main/ios/StickProtocol/StickProtocol/Main/StickProtocol.swift">
 main StickProtocol Swift class file</a> has usage documentation. It includes all the methods that you would

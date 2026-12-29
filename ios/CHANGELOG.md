@@ -241,6 +241,6 @@ Changed
 - The library builds for iOS 15 and later (its dependencies no longer build for less, and
   neither does current Xcode).
 - The `DatabaseSetup` sample is now Swift and opens the database through
-  `StickProtocolDatabase`; `ios_installation.md` describes the migration and the reset
+  `StickProtocolDatabase`; the sample and `StickProtocolDatabase`'s header describe the migration and the reset
   case. Opening the database with a plain `YapDatabase(path:)` no longer works once a
   database has been encrypted.
