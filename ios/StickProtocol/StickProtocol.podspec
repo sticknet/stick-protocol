@@ -1,7 +1,7 @@
 Pod::Spec.new do |spec|
 
   spec.name         = "StickProtocol"
-  spec.version      = "1.3.4"
+  spec.version      = "1.3.5"
   spec.summary      = "End-to-End Encryption Protocol Tailored For Social Network Platforms"
   spec.swift_version = "5.0"
 

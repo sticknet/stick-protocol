@@ -63,6 +63,42 @@ final class IdentityChainTests: XCTestCase {
         XCTAssertEqual(IdentityChain.evaluate(root: p0, lastSeen: p0, lastSeenId: 1, chain: [], verify: verify), .invalid)
     }
 
+    func testKeysBeforeTheChainVouchForIncomingMaterialAndForRecordsPinnedBeforeIt() throws {
+        let p0 = key(1), p1 = key(2), old = key(7), stranger = key(9)
+        let e0 = link(1, p0, prev: nil), e1 = link(2, p1, prev: (1, p0))
+        let chain = [e0, e1], broken = [e0, link(2, p1, prev: (1, stranger))]
+        // A pending key the chain does not list is a change, unless the server lists it as a key from before the chain.
+        XCTAssertEqual(IdentityChain.evaluate(root: p0, lastSeen: p1, lastSeenId: 2, pending: old, chain: chain, verify: verify), .changed)
+        XCTAssertEqual(IdentityChain.evaluate(root: p0, lastSeen: p1, lastSeenId: 2, pending: old, chain: chain, prior: [old], verify: verify), .trusted)
+        XCTAssertEqual(IdentityChain.evaluate(root: p0, lastSeen: p1, lastSeenId: 2, pending: stranger, chain: chain, prior: [old], verify: verify), .changed, "a key the list does not name either")
+        XCTAssertEqual(IdentityChain.evaluate(root: p0, lastSeen: p1, lastSeenId: 2, pending: old, chain: broken, prior: [old], verify: verify), .invalid, "the links are still judged")
+        // A record pinned to a key from before the chain: the chain is the contact's continuation when the list
+        // names the root or the key in use, else a change as before.
+        XCTAssertEqual(IdentityChain.evaluate(root: old, lastSeen: old, chain: chain, verify: verify), .changed)
+        XCTAssertEqual(IdentityChain.evaluate(root: old, lastSeen: old, chain: chain, prior: [old], verify: verify), .trusted)
+        XCTAssertTrue(IdentityChain.continuesFromPrior(root: old, lastSeen: old, lastSeenId: nil, chain: chain, prior: [old], verify: verify))
+        XCTAssertFalse(IdentityChain.continuesFromPrior(root: old, lastSeen: old, lastSeenId: nil, chain: chain, prior: [], verify: verify))
+        XCTAssertFalse(IdentityChain.continuesFromPrior(root: old, lastSeen: p1, lastSeenId: nil, chain: chain, prior: [old], verify: verify), "a chain that reaches the key in use needs no continuation")
+        // A record a chain has confirmed (its key id known) is anchored to that chain: a list naming its root is a
+        // change, else a server could re-root any contact by calling the pinned root a key from before the chain.
+        XCTAssertEqual(IdentityChain.evaluate(root: old, lastSeen: old, lastSeenId: 5, chain: chain, prior: [old], verify: verify), .changed)
+        XCTAssertFalse(IdentityChain.continuesFromPrior(root: old, lastSeen: old, lastSeenId: 5, chain: chain, prior: [old], verify: verify))
+        XCTAssertEqual(IdentityChain.evaluate(root: p0, lastSeen: p1, lastSeenId: 2, pending: old, chain: chain, prior: [old], verify: verify), .trusted, "the pending-key case does not depend on the id")
+        XCTAssertTrue(IdentityChain.pendingVouchedByPriorOnly(pending: old, chain: chain, prior: [old]))
+        XCTAssertFalse(IdentityChain.pendingVouchedByPriorOnly(pending: p1, chain: chain, prior: [p1]), "a key the chain lists is the chain's word")
+        XCTAssertFalse(IdentityChain.pendingVouchedByPriorOnly(pending: stranger, chain: chain, prior: [old]))
+        XCTAssertFalse(IdentityChain.pendingVouchedByPriorOnly(pending: nil, chain: chain, prior: [old]))
+        XCTAssertEqual(IdentityChain.evaluate(root: old, lastSeen: old, chain: chain, prior: [stranger], verify: verify), .changed, "a list naming another key is not the record's")
+        XCTAssertEqual(IdentityChain.evaluate(root: old, lastSeen: old, chain: broken, prior: [old], verify: verify), .invalid, "a continuation must verify too")
+        XCTAssertFalse(IdentityChain.continuesFromPrior(root: old, lastSeen: old, lastSeenId: nil, chain: broken, prior: [old], verify: verify))
+        XCTAssertFalse(IdentityChain.continuesFromPrior(root: nil, lastSeen: nil, lastSeenId: nil, chain: chain, prior: [old], verify: verify))
+        // Parsing: the public key alone is read, and it must be a serialized identity key.
+        XCTAssertEqual(try IdentityChain.parsePrior([["id": 100, "public": old.base64EncodedString(), "timestamp": "1"]]), [old])
+        XCTAssertEqual(try IdentityChain.parsePrior(nil), [])
+        XCTAssertThrowsError(try IdentityChain.parsePrior([["id": 1, "public": Data(repeating: 1, count: 32).base64EncodedString()]]))
+        XCTAssertThrowsError(try IdentityChain.parsePrior([["id": 1]]))
+    }
+
     func testParsingAcceptsBothSpellingsAndRefusesMalformedLinks() throws {
         let p0 = key(1), p1 = key(2)
         let e1 = link(2, p1, prev: (1, p0))

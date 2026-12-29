@@ -1460,20 +1460,47 @@ public class StickProtocol {
      * `changed` and `invalid`.
      */
     public String trustIdentity(String userId, JSONArray chain) {
+        return trustIdentity(userId, chain, null);
+    }
+
+    /**
+     * As above, with `priorIdentityKeys` the keys the server serves beside the chain as the contact's keys the
+     * chain does not reach (`prior_identity_keys`, server library 1.4.1; null or empty when it serves none). A
+     * pending key found among them is accepted and cleared, as one the chain lists is: incoming material sealed
+     * under a key from before the chain, unless the user verified the contact, for whom a key only the list
+     * vouches for stays a change. A record no chain has confirmed and the user has not verified, whose root
+     * or key in use is among them (pinned before chaining existed, or from a message under such a key), is
+     * re-pinned to the chain, its start as the root and its end as the key in use. A record a chain has confirmed,
+     * or the user has verified, is never re-pinned this way: the list is then a change like any other. Both on
+     * the server's word, the trust the root itself gets at first contact; the key a session is built towards is
+     * still the chain's end (server/IDENTITY_CHAIN.md, "Keys before the chain").
+     */
+    public String trustIdentity(String userId, JSONArray chain, JSONArray priorIdentityKeys) {
         try {
             List<IdentityChain.Entry> entries = IdentityChain.parse(chain);
+            List<byte[]> prior = IdentityChain.parsePrior(priorIdentityKeys);
             IdentityDatabase database = DatabaseFactory.getIdentityDatabase(context);
             RecipientId recipientId = Recipient.external(context, userId).getId();
             IdentityDatabase.IdentityRecord record = identityRecordOf(userId);
             byte[] root = record == null ? null : record.getRootKey().serialize();
             byte[] lastSeen = record == null ? null : record.getIdentityKey().serialize();
             byte[] pending = record == null || record.getPendingKey() == null ? null : record.getPendingKey().serialize();
-            IdentityChain.Status status = IdentityChain.evaluate(root, lastSeen, record == null ? null : record.getKeyId(), pending, entries);
+            Integer keyId = record == null ? null : record.getKeyId();
+            IdentityChain.Status status = IdentityChain.evaluate(root, lastSeen, keyId, pending, entries, prior);
+            boolean continuation = status == IdentityChain.Status.TRUSTED && IdentityChain.continuesFromPrior(root, lastSeen, keyId, entries, prior);
+            boolean onPriorOnly = status == IdentityChain.Status.TRUSTED && (continuation || IdentityChain.pendingVouchedByPriorOnly(pending, entries, prior));
+            if (onPriorOnly && record.getVerifiedStatus() == IdentityDatabase.VerifiedStatus.VERIFIED) {
+                // The user compared the safety number with this contact: the server's word does not add to it, so
+                // a root or a sender key only the list vouches for is a change the user judges.
+                return IdentityChain.Status.CHANGED.wire();
+            }
             IdentityChain.Entry last = entries.isEmpty() ? null : entries.get(entries.size() - 1);
             if (status == IdentityChain.Status.PINNED) {
                 database.pinIdentity(recipientId, new IdentityKey(entries.get(0).publicKey, 0), new IdentityKey(last.publicKey, 0), last.id, IdentityDatabase.VerifiedStatus.DEFAULT);
             } else if (status == IdentityChain.Status.TRUSTED) {
-                if (!Arrays.equals(last.publicKey, lastSeen) || record.getPendingKey() != null || record.getKeyId() == null) {
+                if (continuation) {
+                    database.pinIdentity(recipientId, new IdentityKey(entries.get(0).publicKey, 0), new IdentityKey(last.publicKey, 0), last.id, IdentityDatabase.VerifiedStatus.DEFAULT);
+                } else if (!Arrays.equals(last.publicKey, lastSeen) || record.getPendingKey() != null || record.getKeyId() == null) {
                     database.updateLastSeen(recipientId, new IdentityKey(last.publicKey, 0), last.id);
                 }
             }

@@ -16,6 +16,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -110,6 +111,56 @@ public final class IdentityChain {
         return linksVerify(chain, 0);
     }
 
+    /**
+     * Parses the keys the server serves beside a chain as the contact's keys the chain does not reach
+     * (`prior_identity_keys`, server library 1.4.1; the handlers pass them as `priorIdentityKeys`): entries
+     * `{id, public, timestamp}`, of which only the public key is read. Null or absent is an empty list. Throws on
+     * an entry whose key is not a serialized identity key.
+     */
+    public static List<byte[]> parsePrior(JSONArray prior) throws JSONException, IOException {
+        List<byte[]> keys = new ArrayList<>();
+        if (prior == null) return keys;
+        for (int i = 0; i < prior.length(); i++) {
+            byte[] publicKey = Base64.decode(prior.getJSONObject(i).getString("public"));
+            if (publicKey.length != 33) throw new IOException("prior identity keys: public key has unexpected length");
+            keys.add(publicKey);
+        }
+        return keys;
+    }
+
+    private static boolean contains(List<byte[]> keys, byte[] publicKey) {
+        for (byte[] key : keys) if (Arrays.equals(key, publicKey)) return true;
+        return false;
+    }
+
+    /**
+     * Whether a pending key is accepted only on the server's word: the chain does not list it and the prior list
+     * does. The caller refuses that for a record the user verified, so that a key the server merely claims as
+     * the contact's never passes for a contact whose safety number was compared.
+     */
+    public static boolean pendingVouchedByPriorOnly(byte[] pending, List<Entry> chain, List<byte[]> prior) {
+        return pending != null && indexOf(chain, pending) < 0 && prior != null && contains(prior, pending);
+    }
+
+    /**
+     * Whether a verified chain that reaches neither the pinned root nor the key in use is still this contact's
+     * continuation, because the root or the key in use is among the keys the server serves as the contact's keys
+     * before the chain: a record pinned before chaining existed, or from a message sealed under a key from before
+     * it. The caller then re-pins: the chain's start becomes the root, its end the key in use. The server's word,
+     * as the root's own is at first contact (server/IDENTITY_CHAIN.md, "Keys before the chain").
+     *
+     * Only for a record no chain has confirmed, `lastSeenId` null: a record whose key in use a chain once named
+     * is anchored to that chain, and a list naming its root is then a change like any other. Without this a
+     * server could re-root any contact by calling its pinned root a key from before the chain. The caller also
+     * refuses the continuation for a record the user verified, since the safety number follows the root.
+     */
+    public static boolean continuesFromPrior(byte[] root, byte[] lastSeen, Integer lastSeenId, List<Entry> chain, List<byte[]> prior) {
+        if (root == null || lastSeen == null || lastSeenId != null || chain.isEmpty() || prior == null || prior.isEmpty()) return false;
+        if (indexOf(chain, root) >= 0 || indexOf(chain, lastSeen) >= 0) return false;
+        if (!contains(prior, root) && !contains(prior, lastSeen)) return false;
+        return verify(chain);
+    }
+
     private static int indexOf(List<Entry> chain, byte[] publicKey) {
         for (int i = 0; i < chain.size(); i++) if (Arrays.equals(chain.get(i).publicKey, publicKey)) return i;
         return -1;
@@ -132,17 +183,30 @@ public final class IdentityChain {
      *   attribute to the contact. One it lists, even a retired key, is a message sealed before a rotation.
      */
     public static Status evaluate(byte[] root, byte[] lastSeen, Integer lastSeenId, byte[] pending, List<Entry> chain) {
+        return evaluate(root, lastSeen, lastSeenId, pending, chain, Collections.<byte[]>emptyList());
+    }
+
+    /**
+     * As above, with `prior` the keys the server serves as the contact's keys the chain does not reach (empty
+     * when it serves none). Two more cases are then accepted, on the server's word: a pending key found in
+     * `prior` (incoming material sealed under a key from before the chain), which is cleared like one the chain
+     * lists; and a record no chain has confirmed (`lastSeenId` null) whose root or key in use is in `prior`, for
+     * which the chain is the contact's continuation (`continuesFromPrior`), so the caller re-pins. Neither
+     * touches the key a session is built towards: that is still the chain's end.
+     */
+    public static Status evaluate(byte[] root, byte[] lastSeen, Integer lastSeenId, byte[] pending, List<Entry> chain, List<byte[]> prior) {
+        if (prior == null) prior = Collections.<byte[]>emptyList();
         if (chain.isEmpty()) return Status.INVALID;
         if (root == null || lastSeen == null) return verify(chain) ? Status.PINNED : Status.INVALID;
         if (pending != null) {
             if (!verify(chain)) return Status.INVALID;
-            if (indexOf(chain, pending) < 0) return Status.CHANGED;
+            if (indexOf(chain, pending) < 0 && !contains(prior, pending)) return Status.CHANGED;
         }
         Entry presented = chain.get(chain.size() - 1);
         if (Arrays.equals(presented.publicKey, lastSeen)) return Status.TRUSTED;
         if (!verify(chain)) return Status.INVALID;
         if (indexOf(chain, lastSeen) >= 0) return Status.TRUSTED;
-        if (indexOf(chain, root) < 0) return Status.CHANGED;
+        if (indexOf(chain, root) < 0) return continuesFromPrior(root, lastSeen, lastSeenId, chain, prior) ? Status.TRUSTED : Status.CHANGED;
         if (lastSeenId != null && presented.id <= lastSeenId) return Status.CHANGED;
         return Status.TRUSTED;
     }
