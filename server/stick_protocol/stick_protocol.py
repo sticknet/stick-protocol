@@ -218,13 +218,14 @@ class StickProtocol():
         user_id = data['user_id']
         with transaction.atomic():
             user = self.User.objects.select_for_update().get(id=user_id)
-            identity_key, signed_pre_key, pre_key, chain = self._bundle_keys(user)
+            identity_key, signed_pre_key, pre_key, chain, prior = self._bundle_keys(user)
         if identity_key is None or signed_pre_key is None:
             raise IdentityKey.DoesNotExist('user %s has no active key material' % user_id)
         PKB = {
             'identity_key': identity_key.public,
             'identity_key_id': identity_key.key_id,
             'identity_key_chain': chain,
+            'prior_identity_keys': prior,
             'user_id': user_id,
             'local_id': user.local_id,
             'signed_pre_key': signed_pre_key.public,
@@ -239,8 +240,8 @@ class StickProtocol():
 
     def _bundle_keys(self, user):
         """
-        The user's active identity key, active signed prekey, one unused PreKey (marked used) and the identity key
-        chain ending at the active key. To be called with the user's row locked (`select_for_update`) in the
+        The user's active identity key, active signed prekey, one unused PreKey (marked used), the identity key
+        chain ending at the active key and the user's keys before the chain (`identity_keys_of`). To be called with the user's row locked (`select_for_update`) in the
         caller's transaction: rotations write under that lock, so the identity key, the signed prekey and the chain
         come from one committed state. Read without it, a rotation committing between the reads handed out the old
         identity key with a signed prekey signed by the new one, which a client checking the signature refuses. The
@@ -249,13 +250,13 @@ class StickProtocol():
         """
         identity_key = self.active_identity_key(user)
         signed_pre_key = self.active_signed_pre_key(user)
-        pre_key, chain = None, []
+        pre_key, chain, prior = None, [], []
         if identity_key is not None and signed_pre_key is not None:
             pre_key = PreKey.objects.filter(user=user, used=False).first()
             if pre_key:
                 self.__mark_pre_key_used(pre_key)
-            chain = self.identity_key_chain(user, identity_key.key_id)
-        return identity_key, signed_pre_key, pre_key, chain
+            chain, prior = self.identity_keys_of(user, identity_key.key_id)
+        return identity_key, signed_pre_key, pre_key, chain, prior
 
     @staticmethod
     def identity_key_chain(user, key_id):
@@ -265,6 +266,18 @@ class StickProtocol():
         entry before it (IDENTITY_CHAIN.md), and the first has no predecessor, either the registration key or a key
         rotated before chaining existed. Walks `prev_key_id` links backwards from `key_id`; a link to a key the user
         does not hold, or a loop, ends the walk there. Empty when the user does not hold `key_id`.
+        """
+        return StickProtocol.identity_keys_of(user, key_id)[0]
+
+    @staticmethod
+    def identity_keys_of(user, key_id):
+        """
+        `(chain, prior)`: the chain to `key_id` as `identity_key_chain` gives it, and the user's other identity keys,
+        the ones the chain does not reach, each as `{'id', 'public', 'timestamp'}` in key id order. Those are keys
+        rotated before chaining existed, older than the chain's start, and the losing branch of a rotation from two
+        devices. Sender keys sealed to a peer under them are still on the server, so a peer that meets one inside a
+        prekey message asks the chain and finds it here (IDENTITY_CHAIN.md, "Keys before the chain"). One query for
+        both.
         """
         keys = {key['key_id']: key for key in IdentityKey.objects.filter(user=user)
                 .values('key_id', 'public', 'prev_key_id', 'signature', 'timestamp')}
@@ -276,16 +289,19 @@ class StickProtocol():
                           'signature': key['signature'], 'timestamp': key['timestamp']})
             current = key['prev_key_id']
         chain.reverse()
-        return chain
+        prior = [{'id': key['key_id'], 'public': key['public'], 'timestamp': key['timestamp']}
+                 for key in sorted(keys.values(), key=lambda key: key['key_id']) if key['key_id'] not in seen]
+        return chain, prior
 
     def fetch_identity_key_chain(self, data):
         """
         The identity key chain of the user `data['user_id']`, for a receiver that meets an identity key it has not
         seen (inside a prekey message, or in a bundle whose active key moved on) and wants to check that the key
         descends from the one it trusts. With `data['key_id']` the chain ends at that key, otherwise at the active
-        one. Returns `{'user_id', 'active_id', 'chain'}`, with `chain` empty when the user holds no such key, or
-        `{'exists': False}` for an unknown user. The integrating server decides who may ask, as for bundles
-        (`is_authorized_for`); nothing here is secret, the keys are public.
+        one. Returns `{'user_id', 'active_id', 'chain', 'prior_identity_keys'}`, with `chain` empty when the user
+        holds no such key and `prior_identity_keys` the user's keys the chain does not reach (`identity_keys_of`,
+        since 1.4.1), or `{'exists': False}` for an unknown user. The integrating server decides who may ask, as
+        for bundles (`is_authorized_for`); nothing here is secret, the keys are public.
         """
         user = self.User.objects.filter(id=data['user_id']).first()
         if user is None:
@@ -299,8 +315,9 @@ class StickProtocol():
                 key_id = key_id_of(key_id)  # a query-string id arrives as text
             except ValueError:
                 key_id = None
-        return {'user_id': user.id, 'active_id': active.key_id if active else None,
-                'chain': self.identity_key_chain(user, key_id) if key_id is not None else []}
+        chain, prior = self.identity_keys_of(user, key_id) if key_id is not None else ([], [])
+        return {'user_id': user.id, 'active_id': active.key_id if active else None, 'chain': chain,
+                'prior_identity_keys': prior}
 
     def get_pre_key_bundles(self, current_user, users_id):
         """
@@ -326,7 +343,7 @@ class StickProtocol():
             for id in users_id:
                 # A user id that does not exist, or has no active key material yet, is left out of the result.
                 user = users.get(str(id))
-                identity_key, signed_pre_key, pre_key, chain = self._bundle_keys(user) if user else (None, None, None, [])
+                identity_key, signed_pre_key, pre_key, chain, prior = self._bundle_keys(user) if user else (None, None, None, [], [])
                 if user is None or identity_key is None or signed_pre_key is None:
                     to_be_removed.append(id)
                     continue
@@ -334,6 +351,7 @@ class StickProtocol():
                     'identity_key': identity_key.public,
                     'identity_key_id': identity_key.key_id,
                     'identity_key_chain': chain,
+                    'prior_identity_keys': prior,
                     'local_id': user.local_id,
                     'user_id': id,
                     'one_time_id': user.one_time_id,

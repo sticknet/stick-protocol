@@ -1,7 +1,7 @@
 """
 Identity key chaining: a rotated key may carry the id of the key it replaces and that key's signature over it;
-bundles and the chain fetch return the chain from its start to the active (or asked) key; the login bundle carries
-the chain fields and the identity mode.
+bundles and the chain fetch return the chain from its start to the active (or asked) key and the keys the chain does
+not reach; the login bundle carries the chain fields and the identity mode.
 """
 from django.test import TestCase
 
@@ -116,7 +116,8 @@ class TestChainsInBundlesAndFetch(TestCase):
     def test_the_fetch_answers_for_the_active_key_or_the_asked_one(self):
         self.assertEqual(self.protocol.fetch_identity_key_chain({'user_id': self.user.id}),
                          {'user_id': self.user.id, 'active_id': 3,
-                          'chain': [self.entry(1, PUBLIC, None), self.entry(2, PUBLIC_2, 1), self.entry(3, PUBLIC_3, 2)]})
+                          'chain': [self.entry(1, PUBLIC, None), self.entry(2, PUBLIC_2, 1), self.entry(3, PUBLIC_3, 2)],
+                          'prior_identity_keys': []})
         # A receiver that met key 2 inside a prekey message asks for the chain up to it.
         self.assertEqual(self.protocol.fetch_identity_key_chain({'user_id': self.user.id, 'key_id': 2})['chain'],
                          [self.entry(1, PUBLIC, None), self.entry(2, PUBLIC_2, 1)])
@@ -132,16 +133,53 @@ class TestChainsInBundlesAndFetch(TestCase):
         self.assertEqual([e['id'] for e in self.protocol.fetch_identity_key_chain({'user_id': self.user.id})['chain']], [1, 2, 6])
         self.assertEqual([e['id'] for e in self.protocol.fetch_identity_key_chain({'user_id': self.user.id, 'key_id': 3})['chain']], [1, 2, 3])
 
+    def prior(self, *key_ids):
+        publics = {1: PUBLIC, 2: PUBLIC_2, 3: PUBLIC_3, 4: PUBLIC_4, 6: PUBLIC_4}
+        return [{'id': key_id, 'public': publics[key_id], 'timestamp': str(key_id)} for key_id in key_ids]
+
+    def test_keys_the_chain_does_not_reach_are_listed_as_prior_keys(self):
+        # Nothing before the chain: the chain starts at the registration key.
+        self.assertEqual(self.protocol.get_pre_key_bundle({'user_id': self.user.id})['prior_identity_keys'], [])
+        # Key 4 rotated by an older client: the chain restarts there and keys 1 to 3 are before it, oldest first.
+        self.protocol.update_active_ik(identity_key(4, public=PUBLIC_4), self.user)
+        bundle = self.protocol.get_pre_key_bundle({'user_id': self.user.id})
+        self.assertEqual((bundle['identity_key_chain'], bundle['prior_identity_keys']), ([self.entry(4, PUBLIC_4, None)], self.prior(1, 2, 3)))
+        bundles = self.protocol.get_pre_key_bundles(make_account('bob'), [self.user.id])
+        self.assertEqual(bundles['bundles'][self.user.id]['prior_identity_keys'], self.prior(1, 2, 3))
+        fetched = self.protocol.fetch_identity_key_chain({'user_id': self.user.id})
+        self.assertEqual((fetched['active_id'], [e['id'] for e in fetched['chain']], fetched['prior_identity_keys']), (4, [4], self.prior(1, 2, 3)))
+        # A chained rotation after it continues the chain; the keys before it stay before it.
+        self.rotate(5, PUBLIC_2, 4)
+        fetched = self.protocol.fetch_identity_key_chain({'user_id': self.user.id})
+        self.assertEqual(([e['id'] for e in fetched['chain']], fetched['prior_identity_keys']), ([4, 5], self.prior(1, 2, 3)))
+        # Asked for the chain to an old key, the keys it does not reach are the prior ones, the active branch included.
+        fetched = self.protocol.fetch_identity_key_chain({'user_id': self.user.id, 'key_id': 2})
+        self.assertEqual(([e['id'] for e in fetched['chain']], [k['id'] for k in fetched['prior_identity_keys']]), ([1, 2], [3, 4, 5]))
+        # A key the user does not hold: no chain, and every key is before it.
+        fetched = self.protocol.fetch_identity_key_chain({'user_id': self.user.id, 'key_id': 9})
+        self.assertEqual((fetched['chain'], [k['id'] for k in fetched['prior_identity_keys']]), ([], [1, 2, 3, 4, 5]))
+        # Only the three fields: the chain fields of a prior key say nothing a peer can check.
+        self.assertEqual(set(fetched['prior_identity_keys'][0]), {'id', 'public', 'timestamp'})
+
+    def test_the_losing_branch_of_a_fork_is_a_prior_key(self):
+        self.rotate(6, PUBLIC_4, 2)  # a second device rotates from key 2 while key 3 is active
+        fetched = self.protocol.fetch_identity_key_chain({'user_id': self.user.id})
+        self.assertEqual(([e['id'] for e in fetched['chain']], fetched['prior_identity_keys']), ([1, 2, 6], self.prior(3)))
+        fetched = self.protocol.fetch_identity_key_chain({'user_id': self.user.id, 'key_id': 3})
+        self.assertEqual(([e['id'] for e in fetched['chain']], fetched['prior_identity_keys']), ([1, 2, 3], self.prior(6)))
+
     def test_a_broken_link_or_a_loop_in_stored_data_ends_the_walk(self):
         IdentityKey.objects.filter(user=self.user, key_id=2).update(prev_key_id=9)  # dangling
         self.assertEqual([e['id'] for e in StickProtocol.identity_key_chain(self.user, 3)], [2, 3])
+        self.assertEqual([k['id'] for k in StickProtocol.identity_keys_of(self.user, 3)[1]], [1], 'the key the walk could not reach is a prior key')
         IdentityKey.objects.filter(user=self.user, key_id=1).update(prev_key_id=3)
         IdentityKey.objects.filter(user=self.user, key_id=2).update(prev_key_id=1)  # 3 -> 2 -> 1 -> 3
         self.assertEqual([e['id'] for e in StickProtocol.identity_key_chain(self.user, 3)], [1, 2, 3])
 
     def test_a_user_without_keys_has_an_empty_chain_and_the_bulk_fetch_costs_one_chain_query_per_target(self):
         bare = User.objects.create(username='bare', finished_registration=True)
-        self.assertEqual(self.protocol.fetch_identity_key_chain({'user_id': bare.id}), {'user_id': str(bare.id), 'active_id': None, 'chain': []})
+        self.assertEqual(self.protocol.fetch_identity_key_chain({'user_id': bare.id}),
+                         {'user_id': str(bare.id), 'active_id': None, 'chain': [], 'prior_identity_keys': []})
         bob = make_account('bob')
         # Savepoint pair, one lock query, then per target: identity key, signed prekey, prekey, mark used, chain.
         with self.assertNumQueries(2 + 1 + 2 * 5):
