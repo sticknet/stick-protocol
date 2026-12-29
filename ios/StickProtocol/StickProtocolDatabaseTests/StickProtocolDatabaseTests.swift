@@ -82,6 +82,25 @@ final class StickProtocolDatabaseTests: XCTestCase {
         return Set((try? FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)) ?? [])
     }
 
+    // MARK: - Where the database lives
+
+    func testWithoutAnAppGroupTheDatabaseIsInApplicationSupport() throws {
+        let location = try XCTUnwrap(StickProtocolDatabase.databaseURL(appGroup: nil))
+        let support = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+        XCTAssertEqual(location, support.appendingPathComponent(StickProtocolDatabase.ownDirectoryName, isDirectory: true)
+                                        .appendingPathComponent(StickProtocolDatabase.fileName))
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: location.deletingLastPathComponent().path, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue, "the directory is created so that the first open can create the file")
+        // Nothing is there yet, and saying so is not an error.
+        XCTAssertFalse(try StickProtocolDatabase.deleteDatabase(appGroup: nil))
+        // With an app group the path is the group's container, as it has always been. (The simulator answers a
+        // container for any identifier; a device answers nil for one the app is not entitled to.)
+        let grouped = try XCTUnwrap(StickProtocolDatabase.databaseURL(appGroup: "group.stick.protocol.tests"))
+        XCTAssertEqual(grouped.lastPathComponent, StickProtocolDatabase.fileName)
+        XCTAssertNotEqual(grouped, location)
+    }
+
     // MARK: - Migration
 
     func testLegacyPlaintextFileIsEncryptedInPlaceAndDataSurvives() throws {

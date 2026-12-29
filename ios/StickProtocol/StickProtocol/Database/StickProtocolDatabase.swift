@@ -42,7 +42,8 @@ public enum StickProtocolDatabaseError: Error, Equatable {
     case unreadable(String)
     /// A database file could not be deleted.
     case deleteFailed(String)
-    /// No container exists for the given app group.
+    /// No container exists for the given app group, or, without one, the app's Application Support directory
+    /// could not be created.
     case noContainer(String)
     /// `openExisting` found the file still in plain SQLite: the app's open encrypts it in place; a caller that must
     /// not do that work (an app extension) stops here and tries again later.
@@ -58,8 +59,8 @@ public protocol StickProtocolDatabaseKeyStore {
 }
 
 /// The key spec as a Keychain item: `afterFirstUnlockThisDeviceOnly` so a background launch can open the database
-/// but a backup or a device migration cannot carry the key along, not synchronisable, and in the app-group access
-/// group so an extension of the same app can open the database too.
+/// but a backup or a device migration cannot carry the key along, not synchronisable, and, when the app has one, in
+/// the app-group access group so an extension of the same app can open the database too.
 public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
     static let itemKey = "stick-protocol-database-key-spec"
     private let keychain: SimpleKeychain
@@ -97,21 +98,46 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
 
     enum FileKind { case plaintext, encrypted }
 
-    /// `<app group container>/database.sqlite`, the path integrators have always used.
-    @objc public static func databaseURL(appGroup: String) -> URL? {
-        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) else {
+    /// Where the database lives. With an app group, `<app group container>/database.sqlite`, the path integrators
+    /// have always used and the one an app extension can share. Without one (nil, since 1.3.6),
+    /// `<Application Support>/StickProtocol/database.sqlite` in the app's own container, created on first use; an
+    /// app with no extension has no reason to add an app group for the library. Nil when the container does not
+    /// exist or the directory cannot be created.
+    @objc public static func databaseURL(appGroup: String?) -> URL? {
+        if let appGroup = appGroup {
+            guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) else {
+                return nil
+            }
+            return container.appendingPathComponent(fileName)
+        }
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
-        return container.appendingPathComponent(fileName)
+        let directory = support.appendingPathComponent(ownDirectoryName, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            return nil
+        }
+        return directory.appendingPathComponent(fileName)
     }
 
-    /// Opens (creating or migrating as needed) the database of the app group, keyed from the Keychain.
+    /// The directory under Application Support that holds the database of an app without an app group.
+    public static let ownDirectoryName = "StickProtocol"
+
+    private static func containerName(_ appGroup: String?) -> String {
+        return appGroup ?? "Application Support/\(ownDirectoryName)"
+    }
+
+    /// Opens (creating or migrating as needed) the database, keyed from the Keychain: in the app group's container
+    /// when `appGroup` is given, in the app's own Application Support directory when it is nil (`databaseURL`).
+    /// The key's Keychain item is in the app group's access group when there is one, else the app's own.
     ///
     /// `multiProcess` must be true in every process when an app extension opens the same database, so that
     /// YapDatabase invalidates its caches when the other process writes; Sticknet's extensions do not open it.
-    @objc public static func open(appGroup: String, keychainService: String, multiProcess: Bool = false) throws -> YapDatabase {
+    @objc public static func open(appGroup: String?, keychainService: String, multiProcess: Bool = false) throws -> YapDatabase {
         guard let url = databaseURL(appGroup: appGroup) else {
-            throw StickProtocolDatabaseError.noContainer(appGroup)
+            throw StickProtocolDatabaseError.noContainer(containerName(appGroup))
         }
         let store = KeychainDatabaseKeyStore(service: keychainService, accessGroup: appGroup)
         return try open(at: url, keyStore: store, multiProcess: multiProcess)
@@ -122,9 +148,9 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
     /// is not touched. The only file it may create is the lock file beside the database that serialises every open
     /// across the app and its extensions. For a process that must leave the real work to the app, such as an app
     /// extension; the app itself opens with `open` or `openOrReset`.
-    @objc public static func openExisting(appGroup: String, keychainService: String, multiProcess: Bool = false) throws -> YapDatabase {
+    @objc public static func openExisting(appGroup: String?, keychainService: String, multiProcess: Bool = false) throws -> YapDatabase {
         guard let url = databaseURL(appGroup: appGroup) else {
-            throw StickProtocolDatabaseError.noContainer(appGroup)
+            throw StickProtocolDatabaseError.noContainer(containerName(appGroup))
         }
         let store = KeychainDatabaseKeyStore(service: keychainService, accessGroup: appGroup)
         return try openExisting(at: url, keyStore: store, multiProcess: multiProcess)
@@ -135,9 +161,9 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
     /// server backup). Every other failure is thrown unchanged: a failed migration leaves the plaintext file intact
     /// for a retry, an unreadable or wrongly keyed file is left in place, and a configuration error should not
     /// destroy data.
-    public static func openOrReset(appGroup: String, keychainService: String, multiProcess: Bool = false) throws -> (database: YapDatabase, didReset: Bool) {
+    public static func openOrReset(appGroup: String?, keychainService: String, multiProcess: Bool = false) throws -> (database: YapDatabase, didReset: Bool) {
         guard let url = databaseURL(appGroup: appGroup) else {
-            throw StickProtocolDatabaseError.noContainer(appGroup)
+            throw StickProtocolDatabaseError.noContainer(containerName(appGroup))
         }
         let store = KeychainDatabaseKeyStore(service: keychainService, accessGroup: appGroup)
         return try withLock(for: url) {
@@ -152,7 +178,7 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
 
     /// Removes the database, its WAL and SHM files and any staged migration copy. Returns false when nothing was
     /// there. Throws when a file exists but cannot be removed.
-    @discardableResult public static func deleteDatabase(appGroup: String) throws -> Bool {
+    @discardableResult public static func deleteDatabase(appGroup: String?) throws -> Bool {
         guard let url = databaseURL(appGroup: appGroup) else { return false }
         return try deleteDatabase(at: url)
     }

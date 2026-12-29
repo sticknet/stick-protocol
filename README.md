@@ -80,12 +80,11 @@ Podfile (iOS 15 or later, static frameworks):
 ```ruby
 use_frameworks! :linkage => :static
 
-pod 'StickProtocol', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.5/ios/StickProtocol/StickProtocol.podspec'
+pod 'StickProtocol', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.6/ios/StickProtocol/StickProtocol.podspec'
 pod 'YapDatabase/SQLCipher', :git => 'https://github.com/signalapp/YapDatabase.git', branch: 'signal-release', :modular_headers => true
 ```
 
-Then `import StickProtocol`. The app needs the app group `group.<bundle id>`, also as a Keychain access group, and
-opens the key database once at launch, as in
+Then `import StickProtocol`, and open the key database once at launch, as in
 <a href="https://github.com/sticknet/stick-protocol/blob/main/ios/StickProtocol/DatabaseSetup/DatabaseSetup.swift">DatabaseSetup.swift</a>.
 
 The <a href="https://github.com/sticknet/stick-protocol/blob/main/ios/StickProtocol/StickProtocol/Main/StickProtocol.swift">

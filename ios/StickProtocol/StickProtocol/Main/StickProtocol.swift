@@ -16,9 +16,13 @@ public class SP {
 
     let db: YapDatabase
     let service: String
-    let accessGroup: String
+    /// The app group, when the app has one: its Keychain access group holds the password and the database key, and
+    /// its `UserDefaults` suite the library's preferences, so an app extension sees the same account. Nil (since
+    /// 1.3.6) for an app without one: the app's own Keychain and standard defaults. An app with no extension has
+    /// no reason to add an app group for the library.
+    let accessGroup: String?
 
-    public init(service: String, accessGroup: String, db: YapDatabase) {
+    public init(service: String, accessGroup: String? = nil, db: YapDatabase) {
         self.db = db
         self.service = service
         self.accessGroup = accessGroup
@@ -27,7 +31,12 @@ public class SP {
     // MARK: - Shared plumbing
 
     private var defaults: UserDefaults {
-        return UserDefaults(suiteName: accessGroup) ?? .standard
+        return SP.defaults(accessGroup: accessGroup)
+    }
+
+    static func defaults(accessGroup: String?) -> UserDefaults {
+        guard let accessGroup = accessGroup, let suite = UserDefaults(suiteName: accessGroup) else { return .standard }
+        return suite
     }
 
     /// Serialises every operation that advances or replaces one of this account's own sender-key chains:
@@ -1760,14 +1769,14 @@ enum PasswordItem {
     /// Written to the defaults once the stored item carries `accessibility`; bump when the class changes.
     static let accessibilityMarker = "whenUnlocked"
 
-    static func update(service: String, accessGroup: String, account: String, data: Data, accessibility: CFString) -> OSStatus {
-        let query: [String: Any] = [
+    static func update(service: String, accessGroup: String?, account: String, data: Data, accessibility: CFString) -> OSStatus {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecAttrAccessGroup as String: accessGroup,
             kSecAttrSynchronizable as String: kCFBooleanTrue as Any,
         ]
+        if let accessGroup = accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
         let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: accessibility,

@@ -1,5 +1,19 @@
 # Changelog (iOS library)
 
+## 1.3.6
+
+Released December 2026 (tag `ios-1.3.6`; iOS only). An app group is no longer required.
+
+Changed
+- `StickProtocolDatabase.open`, `openExisting`, `openOrReset`, `deleteDatabase` and `databaseURL` take an optional
+  `appGroup`; `SP(service:accessGroup:db:)` an optional `accessGroup`, nil by default. Without an app group the
+  database lives in `<Application Support>/StickProtocol/database.sqlite` in the app's own container, its key and
+  the password in the app's own Keychain, and the library's preferences in the standard `UserDefaults`. With one,
+  everything is where it was: the group's container, its access group, its defaults suite, which is what lets an
+  app extension open the same database. An app with no extension had no reason to add an app group for the
+  library, and the installation guide that said it must is gone; the README's Podfile and the `DatabaseSetup`
+  sample are the whole installation.
+
 ## 1.3.5
 
 Released December 2026 (tag `ios-1.3.5`; Android 1.3.3). Keys before the chain, with server library 1.4.1 and
