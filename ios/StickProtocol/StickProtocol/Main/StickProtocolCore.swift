@@ -455,8 +455,13 @@ enum IdentityChain {
     /// before the chain: a record pinned before chaining existed, or from a message sealed under a key from before
     /// it. The caller then re-pins: the chain's start becomes the root, its end the key in use. The server's word,
     /// as the root's own is at first contact (server/IDENTITY_CHAIN.md, "Keys before the chain").
-    static func continuesFromPrior(root: Data?, lastSeen: Data?, chain: [Entry], prior: [Data], verify: Verify) -> Bool {
-        guard let root = root, let lastSeen = lastSeen, !chain.isEmpty, !prior.isEmpty else { return false }
+    ///
+    /// Only for a record no chain has confirmed, `lastSeenId` nil: a record whose key in use a chain once named is
+    /// anchored to that chain, and a list naming its root is then a change like any other. Without this a server
+    /// could re-root any contact by calling its pinned root a key from before the chain. The caller also refuses
+    /// the continuation for a record the user verified, since the safety number follows the root.
+    static func continuesFromPrior(root: Data?, lastSeen: Data?, lastSeenId: UInt32?, chain: [Entry], prior: [Data], verify: Verify) -> Bool {
+        guard let root = root, let lastSeen = lastSeen, lastSeenId == nil, !chain.isEmpty, !prior.isEmpty else { return false }
         if chain.contains(where: { $0.publicKey == root || $0.publicKey == lastSeen }) { return false }
         guard prior.contains(root) || prior.contains(lastSeen) else { return false }
         return self.verify(chain, verify: verify)
@@ -478,9 +483,10 @@ enum IdentityChain {
     ///   attribute to the contact. One it lists, even a retired key, is a message sealed before a rotation.
     /// - With `prior`, the keys the server serves as the contact's keys the chain does not reach, two more cases
     ///   are accepted on the server's word: a pending key found in `prior` (incoming material sealed under a key
-    ///   from before the chain), cleared like one the chain lists; and a record whose root or key in use is in
-    ///   `prior`, for which the chain is the contact's continuation (`continuesFromPrior`), so the caller re-pins.
-    ///   Neither touches the key a session is built towards: that is still the chain's end.
+    ///   from before the chain), cleared like one the chain lists; and a record no chain has confirmed
+    ///   (`lastSeenId` nil) whose root or key in use is in `prior`, for which the chain is the contact's
+    ///   continuation (`continuesFromPrior`), so the caller re-pins. Neither touches the key a session is built
+    ///   towards: that is still the chain's end.
     static func evaluate(root: Data?, lastSeen: Data?, lastSeenId: UInt32? = nil, pending: Data? = nil, chain: [Entry], prior: [Data] = [], verify: Verify) -> Status {
         guard !chain.isEmpty else { return .invalid }
         guard let root = root, let lastSeen = lastSeen else { return self.verify(chain, verify: verify) ? .pinned : .invalid }
@@ -493,7 +499,7 @@ enum IdentityChain {
         guard self.verify(chain, verify: verify) else { return .invalid }
         if chain.contains(where: { $0.publicKey == lastSeen }) { return .trusted }
         guard chain.contains(where: { $0.publicKey == root }) else {
-            return continuesFromPrior(root: root, lastSeen: lastSeen, chain: chain, prior: prior, verify: verify) ? .trusted : .changed
+            return continuesFromPrior(root: root, lastSeen: lastSeen, lastSeenId: lastSeenId, chain: chain, prior: prior, verify: verify) ? .trusted : .changed
         }
         if let lastSeenId = lastSeenId, presented.id <= lastSeenId { return .changed }
         return .trusted

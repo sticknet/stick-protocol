@@ -93,7 +93,10 @@ record and makes the decision (`trustIdentity`); the handlers decide where to as
 
 - Before a session is built from a bundle (`uploadSenderKeys`, `uploadPendingKey`, `checkPairwiseSession`), the
   bundle's chain is judged for its user; a chain that does not end at the bundle's own identity key is treated as
-  no chain (`invalid`). A standard session, addressed by the member's one-time id, is pinned under that address
+  no chain (`invalid`). The keys before the chain (`priorIdentityKeys`, server library 1.4.1) go to the library
+  with it, on this path and the two below: the library accepts a pending key the list names (incoming material
+  sealed under a key from before the chain) and re-roots by the list only a record no chain has confirmed and the
+  user has not verified; the key a session is built towards is always the chain's end. A standard session, addressed by the member's one-time id, is pinned under that address
   too, so a message under another key is judged against the user's identity.
 - A message that arrives under a key other than the one on record is decrypted and the key recorded as pending;
   on every receive path (`canDecrypt`, `fetchStandardSenderKey`, `checkStandardSessionKeys`) the handlers fetch

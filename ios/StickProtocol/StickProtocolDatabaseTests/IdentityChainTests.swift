@@ -76,13 +76,18 @@ final class IdentityChainTests: XCTestCase {
         // names the root or the key in use, else a change as before.
         XCTAssertEqual(IdentityChain.evaluate(root: old, lastSeen: old, chain: chain, verify: verify), .changed)
         XCTAssertEqual(IdentityChain.evaluate(root: old, lastSeen: old, chain: chain, prior: [old], verify: verify), .trusted)
-        XCTAssertTrue(IdentityChain.continuesFromPrior(root: old, lastSeen: old, chain: chain, prior: [old], verify: verify))
-        XCTAssertFalse(IdentityChain.continuesFromPrior(root: old, lastSeen: old, chain: chain, prior: [], verify: verify))
-        XCTAssertFalse(IdentityChain.continuesFromPrior(root: old, lastSeen: p1, chain: chain, prior: [old], verify: verify), "a chain that reaches the key in use needs no continuation")
+        XCTAssertTrue(IdentityChain.continuesFromPrior(root: old, lastSeen: old, lastSeenId: nil, chain: chain, prior: [old], verify: verify))
+        XCTAssertFalse(IdentityChain.continuesFromPrior(root: old, lastSeen: old, lastSeenId: nil, chain: chain, prior: [], verify: verify))
+        XCTAssertFalse(IdentityChain.continuesFromPrior(root: old, lastSeen: p1, lastSeenId: nil, chain: chain, prior: [old], verify: verify), "a chain that reaches the key in use needs no continuation")
+        // A record a chain has confirmed (its key id known) is anchored to that chain: a list naming its root is a
+        // change, else a server could re-root any contact by calling the pinned root a key from before the chain.
+        XCTAssertEqual(IdentityChain.evaluate(root: old, lastSeen: old, lastSeenId: 5, chain: chain, prior: [old], verify: verify), .changed)
+        XCTAssertFalse(IdentityChain.continuesFromPrior(root: old, lastSeen: old, lastSeenId: 5, chain: chain, prior: [old], verify: verify))
+        XCTAssertEqual(IdentityChain.evaluate(root: p0, lastSeen: p1, lastSeenId: 2, pending: old, chain: chain, prior: [old], verify: verify), .trusted, "the pending-key case does not depend on the id")
         XCTAssertEqual(IdentityChain.evaluate(root: old, lastSeen: old, chain: chain, prior: [stranger], verify: verify), .changed, "a list naming another key is not the record's")
         XCTAssertEqual(IdentityChain.evaluate(root: old, lastSeen: old, chain: broken, prior: [old], verify: verify), .invalid, "a continuation must verify too")
-        XCTAssertFalse(IdentityChain.continuesFromPrior(root: old, lastSeen: old, chain: broken, prior: [old], verify: verify))
-        XCTAssertFalse(IdentityChain.continuesFromPrior(root: nil, lastSeen: nil, chain: chain, prior: [old], verify: verify))
+        XCTAssertFalse(IdentityChain.continuesFromPrior(root: old, lastSeen: old, lastSeenId: nil, chain: broken, prior: [old], verify: verify))
+        XCTAssertFalse(IdentityChain.continuesFromPrior(root: nil, lastSeen: nil, lastSeenId: nil, chain: chain, prior: [old], verify: verify))
         // Parsing: the public key alone is read, and it must be a serialized identity key.
         XCTAssertEqual(try IdentityChain.parsePrior([["id": 100, "public": old.base64EncodedString(), "timestamp": "1"]]), [old])
         XCTAssertEqual(try IdentityChain.parsePrior(nil), [])

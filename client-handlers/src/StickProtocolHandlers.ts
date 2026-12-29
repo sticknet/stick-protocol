@@ -232,6 +232,7 @@ function expectBundle(endpoint: string, value: unknown, field: string): Record<s
         expectNumber(endpoint, bundle.preKeyId, `${field}.preKeyId`);
         expectString(endpoint, bundle.preKey, `${field}.preKey`);
     }
+    priorKeysOf(endpoint, bundle);  // present, the list must be one of keys: checked here, where the endpoint is known
     return bundle;
 }
 
@@ -316,7 +317,7 @@ export default class StickProtocolHandlers {
         // The chain must end at the key the session is about to be built against: a chain that vouches for some
         // other key says nothing about this bundle, and is treated as no chain at all.
         const chain = chainOf(bundle);
-        const prior = priorKeysOf('bundle', bundle);
+        const prior = priorKeysOf('bundle', bundle);  // already checked by expectBundle; never throws here
         const end = chain[chain.length - 1];
         const endsAtBundleKey = isObject(end) && end.public === bundle.identityKey;
         // A standard session is addressed by the one-time id: that record is judged and pinned with the same

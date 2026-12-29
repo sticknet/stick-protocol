@@ -11,11 +11,13 @@ Added
 - `trustIdentity(userId, chain, priorIdentityKeys)`: the keys the server serves beside the chain as the contact's
   keys the chain does not reach (`prior_identity_keys`, server library 1.4.1). A pending key found among them is
   accepted and cleared, as one the chain lists is: incoming material sealed under a key from before the chain. A
-  record whose root or key in use is among them (pinned before chaining existed, or from a message under such a
-  key) is re-pinned to the chain, its start as the root and its end as the key in use, with the verification
-  flag reset since the safety number follows the root. Both on the server's word, the trust the root itself gets
-  at first contact; the key a session is built towards is still the chain's end, which the handlers enforce. A
-  malformed list refuses the whole call as `invalid`. The two-argument `trustIdentity` is unchanged.
+  record no chain has confirmed and the user has not verified, whose root or key in use is among them (pinned
+  before chaining existed, or from a message under such a key), is re-pinned to the chain, its start as the root
+  and its end as the key in use. A record a chain has confirmed (its key id known) or the user has verified is
+  never re-pinned by the list: for it the list is a change like any other, so a server cannot re-root a contact
+  by calling its pinned root a key from before the chain. Both on the server's word, the trust the root itself
+  gets at first contact; the key a session is built towards is still the chain's end, which the handlers
+  enforce. A malformed list refuses the whole call as `invalid`. The two-argument `trustIdentity` is unchanged.
 - `IdentityChain.parsePrior`, `IdentityChain.continuesFromPrior` and `IdentityChain.evaluate(..., prior)`, pure.
 
 ## 1.3.2

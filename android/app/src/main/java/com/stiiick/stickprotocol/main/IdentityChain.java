@@ -139,9 +139,14 @@ public final class IdentityChain {
      * before the chain: a record pinned before chaining existed, or from a message sealed under a key from before
      * it. The caller then re-pins: the chain's start becomes the root, its end the key in use. The server's word,
      * as the root's own is at first contact (server/IDENTITY_CHAIN.md, "Keys before the chain").
+     *
+     * Only for a record no chain has confirmed, `lastSeenId` null: a record whose key in use a chain once named
+     * is anchored to that chain, and a list naming its root is then a change like any other. Without this a
+     * server could re-root any contact by calling its pinned root a key from before the chain. The caller also
+     * refuses the continuation for a record the user verified, since the safety number follows the root.
      */
-    public static boolean continuesFromPrior(byte[] root, byte[] lastSeen, List<Entry> chain, List<byte[]> prior) {
-        if (root == null || lastSeen == null || chain.isEmpty() || prior.isEmpty()) return false;
+    public static boolean continuesFromPrior(byte[] root, byte[] lastSeen, Integer lastSeenId, List<Entry> chain, List<byte[]> prior) {
+        if (root == null || lastSeen == null || lastSeenId != null || chain.isEmpty() || prior == null || prior.isEmpty()) return false;
         if (indexOf(chain, root) >= 0 || indexOf(chain, lastSeen) >= 0) return false;
         if (!contains(prior, root) && !contains(prior, lastSeen)) return false;
         return verify(chain);
@@ -176,11 +181,12 @@ public final class IdentityChain {
      * As above, with `prior` the keys the server serves as the contact's keys the chain does not reach (empty
      * when it serves none). Two more cases are then accepted, on the server's word: a pending key found in
      * `prior` (incoming material sealed under a key from before the chain), which is cleared like one the chain
-     * lists; and a record whose root or key in use is in `prior`, for which the chain is the contact's
-     * continuation (`continuesFromPrior`), so the caller re-pins. Neither touches the key a session is built
-     * towards: that is still the chain's end.
+     * lists; and a record no chain has confirmed (`lastSeenId` null) whose root or key in use is in `prior`, for
+     * which the chain is the contact's continuation (`continuesFromPrior`), so the caller re-pins. Neither
+     * touches the key a session is built towards: that is still the chain's end.
      */
     public static Status evaluate(byte[] root, byte[] lastSeen, Integer lastSeenId, byte[] pending, List<Entry> chain, List<byte[]> prior) {
+        if (prior == null) prior = Collections.<byte[]>emptyList();
         if (chain.isEmpty()) return Status.INVALID;
         if (root == null || lastSeen == null) return verify(chain) ? Status.PINNED : Status.INVALID;
         if (pending != null) {
@@ -191,7 +197,7 @@ public final class IdentityChain {
         if (Arrays.equals(presented.publicKey, lastSeen)) return Status.TRUSTED;
         if (!verify(chain)) return Status.INVALID;
         if (indexOf(chain, lastSeen) >= 0) return Status.TRUSTED;
-        if (indexOf(chain, root) < 0) return continuesFromPrior(root, lastSeen, chain, prior) ? Status.TRUSTED : Status.CHANGED;
+        if (indexOf(chain, root) < 0) return continuesFromPrior(root, lastSeen, lastSeenId, chain, prior) ? Status.TRUSTED : Status.CHANGED;
         if (lastSeenId != null && presented.id <= lastSeenId) return Status.CHANGED;
         return Status.TRUSTED;
     }
