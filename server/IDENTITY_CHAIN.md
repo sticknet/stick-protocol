@@ -61,11 +61,55 @@ does not hold, or a loop, ends the walk there; neither occurs through `update_ac
   hold. The integrating server decides who may ask, as for bundles.
 
 A user whose active key was rotated by an older client has a chain of one key, that key: for peers it is a new
-root. The next chained rotation continues from it. During the transition, while one device of an account runs the
+root, and the keys before it are served beside the chain ("Keys before the chain"). The next chained rotation
+continues from it. During the transition, while one device of an account runs the
 new app and another the old one, a rotation by the old device therefore shows at peers as an identity change
 without a chain; this is why the clients ship with `identity_mode` `warn`, and why `enforce` waits until the
 release has reached most users. The server does not refuse such a rotation: an older device that could no longer
 rotate would keep its key indefinitely, and the warning is the lesser cost.
+
+## Keys before the chain
+
+Since 1.4.1 both bundle fetches and `fetch_identity_key_chain` also return `prior_identity_keys`: the user's
+identity keys the served chain does not reach, each `{id, public, timestamp}` in key id order, from the same query
+as the chain (`identity_keys_of`). Three kinds of key end up there: keys rotated before chaining existed, which are
+older than the chain's start; a key an older client rotated to after the chain existed, which restarted the chain
+and left every earlier key behind; and the losing branch of a rotation from two devices.
+
+Why: a sender key is sealed to its recipient inside a prekey message that carries the sender's identity key of
+that moment, and the server keeps the sealed key for as long as the session's posts exist. A device that
+re-establishes its sessions opens every one of them again, so it meets every identity key its contacts ever
+sealed with, including all the keys from before the chaining release, which no chain reaches. Judged against the
+chain alone, every such contact is `changed`: a false alarm, once per contact, for every account older than the
+release, and again at every reinstall.
+
+What the clients do with the list (Android 1.3.3, iOS 1.3.5, handlers 1.4.2):
+
+- A pending key, one met inside a message, that the chain does not list but the prior list does is accepted and
+  cleared, as a key the chain lists is. Only for incoming material: the key a session is built towards is still
+  the end of the bundle's chain, and a chain that ends elsewhere is still treated as no chain. And only for a
+  contact the user has not verified: once the safety number was compared, a key the chain does not reach is a
+  change whatever the list says, since the server's word adds nothing to a comparison the user made. The
+  handlers pass the list to the library with every chain they judge.
+- A record pinned before the chaining release, or pinned from a message under a key from before it, holds a root
+  the chain does not reach. When that root (or the key in use) is in the prior list, and no chain has yet
+  confirmed the record (the clients keep the key id a chain named; a record pinned from a message or before the
+  release has none) and the user has not verified it, the chain is taken as the contact's continuation: the
+  chain's start becomes the root and its end the key in use. Without the list such a record would be `changed`
+  at the first bundle after the release. A record a chain has confirmed, or the user has verified, is never
+  re-rooted by the list: for it a chain that does not reach the root is `changed`, as before.
+
+What the list is worth: the server's word. A server can put any public key in a user's prior list and a receiver
+that has not verified the user will then open incoming material sealed under it as the user's; that is the trust
+the chain's start already gets at first contact, applied to the past instead of the present. It stops at incoming
+material, since the list can never make a device seal anything to a key of the server's choosing, and it stops
+at verification, since a verified contact's unchained keys stay a change. No signed transition can exist for a
+key from before chaining, so this is the choice: the server's word for the unverified, a warning for the
+verified, or a false alarm for every account older than the release. The one place the list touches a root is a
+record no chain has confirmed and the user has not verified, which the server could re-root once, on its word,
+as it could have chosen that root at first contact; after that the record is anchored to the chain. The list
+exists for the transition. Once the server shows no sender key sealed under an unchained identity key, the
+clients can stop reading it.
 
 ## Identity mode
 

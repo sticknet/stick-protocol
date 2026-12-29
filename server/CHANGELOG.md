@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.4.1
+
+Keys before the chain. No migration; one additive response field, so clients on 1.4.0 and earlier see no change.
+
+Added
+- `prior_identity_keys` in both bundle fetches and in `fetch_identity_key_chain`: the user's identity keys the
+  served chain does not reach, each `{'id', 'public', 'timestamp'}` in key id order. They are the keys rotated
+  before chaining existed, older than the chain's start, and the losing branch of a rotation from two devices.
+  Every sender key sealed before the chaining release was sealed under such a key and is still on the server, so
+  a receiver that re-establishes its sessions meets them all again inside prekey messages; without the list the
+  chain judges every such contact `changed`, a false alarm for every account older than the release. The
+  clients (Android 1.3.3, iOS 1.3.5, handlers 1.4.2) accept a key from the list for incoming material only, never
+  as the key a session is built towards, never for a contact the user verified, and re-root by it only a record
+  no chain has confirmed. The list is the server's word, the same trust the chain's start gets at
+  first contact; `IDENTITY_CHAIN.md`, "Keys before the chain".
+- `StickProtocol.identity_keys_of(user, key_id)`: `(chain, prior)` from one query; `identity_key_chain` is
+  unchanged and returns the first.
+
 ## 1.4.0
 
 Server side of the two protocol-level fixes that followed the external security audit (revision 1.2), with the
