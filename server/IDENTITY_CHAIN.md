@@ -87,8 +87,10 @@ What the clients do with the list (Android 1.3.3, iOS 1.3.5, handlers 1.4.2):
 
 - A pending key, one met inside a message, that the chain does not list but the prior list does is accepted and
   cleared, as a key the chain lists is. Only for incoming material: the key a session is built towards is still
-  the end of the bundle's chain, and a chain that ends elsewhere is still treated as no chain. The handlers pass
-  the list to the library with every chain they judge.
+  the end of the bundle's chain, and a chain that ends elsewhere is still treated as no chain. And only for a
+  contact the user has not verified: once the safety number was compared, a key the chain does not reach is a
+  change whatever the list says, since the server's word adds nothing to a comparison the user made. The
+  handlers pass the list to the library with every chain they judge.
 - A record pinned before the chaining release, or pinned from a message under a key from before it, holds a root
   the chain does not reach. When that root (or the key in use) is in the prior list, and no chain has yet
   confirmed the record (the clients keep the key id a chain named; a record pinned from a message or before the
@@ -98,9 +100,12 @@ What the clients do with the list (Android 1.3.3, iOS 1.3.5, handlers 1.4.2):
   re-rooted by the list: for it a chain that does not reach the root is `changed`, as before.
 
 What the list is worth: the server's word. A server can put any public key in a user's prior list and a receiver
-will then open incoming material sealed under it as the user's; that is the trust the chain's start already gets
-at first contact, applied to the past instead of the present, and it stops at incoming material: the list can
-never make a device seal anything to a key of the server's choosing. The one place the list touches a root is a
+that has not verified the user will then open incoming material sealed under it as the user's; that is the trust
+the chain's start already gets at first contact, applied to the past instead of the present. It stops at incoming
+material, since the list can never make a device seal anything to a key of the server's choosing, and it stops
+at verification, since a verified contact's unchained keys stay a change. No signed transition can exist for a
+key from before chaining, so this is the choice: the server's word for the unverified, a warning for the
+verified, or a false alarm for every account older than the release. The one place the list touches a root is a
 record no chain has confirmed and the user has not verified, which the server could re-root once, on its word,
 as it could have chosen that root at first contact; after that the record is anchored to the chain. The list
 exists for the transition. Once the server shows no sender key sealed under an unchained identity key, the
