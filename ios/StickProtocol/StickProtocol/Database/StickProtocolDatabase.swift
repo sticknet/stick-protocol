@@ -140,7 +140,21 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
             throw StickProtocolDatabaseError.noContainer(containerName(appGroup))
         }
         let store = KeychainDatabaseKeyStore(service: keychainService, accessGroup: appGroup)
-        return try open(at: url, keyStore: store, multiProcess: multiProcess)
+        return try withLock(for: url) {
+            try adoptOwnDatabaseIfNeeded(appGroup: appGroup, url: url, keychainService: keychainService, keyStore: store)
+            return try openLocked(at: url, keyStore: store, multiProcess: multiProcess)
+        }
+    }
+
+    /// An app that ran without an app group and now has one: on the first open with the group, if the group's
+    /// container holds no database and the app's own directory does, the database moves into the group's container
+    /// and its key spec is copied from the app's own Keychain into the group's access group, so the user stays
+    /// logged in. Nothing happens without a group, or once the group has a database. `openExisting` never does
+    /// this: an extension leaves the move to the app.
+    private static func adoptOwnDatabaseIfNeeded(appGroup: String?, url: URL, keychainService: String, keyStore: StickProtocolDatabaseKeyStore) throws {
+        guard appGroup != nil, let own = databaseURL(appGroup: nil) else { return }
+        let ownStore = KeychainDatabaseKeyStore(service: keychainService, accessGroup: nil)
+        _ = try adoptDatabase(from: own, to: url, ownKeyStore: ownStore, keyStore: keyStore)
     }
 
     /// Like `open`, but never creates or migrates the database or its key: a plaintext file is not encrypted in place
@@ -167,6 +181,7 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
         }
         let store = KeychainDatabaseKeyStore(service: keychainService, accessGroup: appGroup)
         return try withLock(for: url) {
+            try adoptOwnDatabaseIfNeeded(appGroup: appGroup, url: url, keychainService: keychainService, keyStore: store)
             do {
                 return (try openLocked(at: url, keyStore: store, multiProcess: multiProcess), false)
             } catch StickProtocolDatabaseError.keyMissingForEncryptedDatabase {
@@ -184,6 +199,34 @@ public final class KeychainDatabaseKeyStore: StickProtocolDatabaseKeyStore {
     }
 
     // MARK: - Testable core
+
+    /// Moves the database at `own` (an app's own directory, from before it had an app group) to `url` (the group's
+    /// container), with its sidecars and any staged migration copy, and copies the key spec from `ownKeyStore` to
+    /// `keyStore` when the latter holds none. Returns false when there is nothing to adopt: no database at `own`, or
+    /// one already at `url`. To be called under the lock for `url`. A failed move puts the moved files back and
+    /// throws `migrationFailed`; the next open tries again.
+    @discardableResult
+    static func adoptDatabase(from own: URL, to url: URL, ownKeyStore: StickProtocolDatabaseKeyStore, keyStore: StickProtocolDatabaseKeyStore) throws -> Bool {
+        let manager = FileManager.default
+        guard !manager.fileExists(atPath: url.path), manager.fileExists(atPath: own.path) else { return false }
+        if try keyStore.loadKeySpecHex() == nil, let ownKey = try ownKeyStore.loadKeySpecHex() {
+            try keyStore.saveKeySpecHex(ownKey)
+        }
+        let pairs = zip(allFiles(for: own), allFiles(for: url)).filter { manager.fileExists(atPath: $0.0) }
+        var moved: [(String, String)] = []
+        do {
+            for (source, destination) in pairs {
+                try manager.moveItem(atPath: source, toPath: destination)
+                moved.append((source, destination))
+            }
+        } catch {
+            for (source, destination) in moved.reversed() {
+                try? manager.moveItem(atPath: destination, toPath: source)
+            }
+            throw StickProtocolDatabaseError.migrationFailed("adopting the app's own database: \(error)")
+        }
+        return true
+    }
 
     public static func open(at url: URL, keyStore: StickProtocolDatabaseKeyStore, multiProcess: Bool = false) throws -> YapDatabase {
         return try withLock(for: url) { try openLocked(at: url, keyStore: keyStore, multiProcess: multiProcess) }

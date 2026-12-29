@@ -13,7 +13,9 @@
 //    access group. Then pass `multiProcess: true` in every process that opens it (the app and its extensions). An
 //    extension that must not create or migrate the database (a notification service extension decrypting a push)
 //    opens it with `StickProtocolDatabase.openExisting(appGroup:keychainService:multiProcess:)`, which throws
-//    `migrationPending` or `databaseMissing` instead of doing that work itself.
+//    `migrationPending` or `databaseMissing` instead of doing that work itself. An app that starts without a group and
+//    adds one later keeps its data: the first open with the group moves the database, its key and the password
+//    into the group's container and access group, and the user stays logged in.
 //  - An app whose own Swift opens the database with YapDatabase's cipher options needs `-Xcc -DSQLITE_HAS_CODEC` on
 //    that target; the pod passes it to the library itself.
 //

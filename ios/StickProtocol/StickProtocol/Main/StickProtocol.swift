@@ -34,8 +34,16 @@ public class SP {
         return SP.defaults(accessGroup: accessGroup)
     }
 
+    /// The library's preferences: the app group's suite when there is one, the standard defaults otherwise. An app
+    /// that ran without a group and now has one finds its account in the standard defaults and not in the suite;
+    /// the library's own keys are then copied over once, so the user stays logged in.
     static func defaults(accessGroup: String?) -> UserDefaults {
         guard let accessGroup = accessGroup, let suite = UserDefaults(suiteName: accessGroup) else { return .standard }
+        if suite.string(forKey: SPDefaultsKey.userId) == nil, UserDefaults.standard.string(forKey: SPDefaultsKey.userId) != nil {
+            for key in SPDefaultsKey.all {
+                if let value = UserDefaults.standard.object(forKey: key) { suite.set(value, forKey: key) }
+            }
+        }
         return suite
     }
 
@@ -1696,17 +1704,27 @@ public class SP {
             migratePasswordItemIfNeeded(password: stored, key: key)
             return stored
         }
-        guard let legacy = try? passwordKeychain(synchronizable: false).string(forKey: key) else {
-            return nil
+        if let legacy = try? passwordKeychain(synchronizable: false).string(forKey: key) {
+            // Copy the pre-synchronisation item over, and remove it only once the protected item is in place.
+            do {
+                try passwordKeychain().set(legacy, forKey: key)
+                try? passwordKeychain(synchronizable: false).deleteItem(forKey: key)
+            } catch {
+                spLog("recoverPassword: legacy password not copied: \(error)")
+            }
+            return legacy
         }
-        // Copy the pre-synchronisation item over, and remove it only once the protected item is in place.
+        // An app that ran without an app group and now has one: the password is in the app's own Keychain, not in
+        // the group's access group. Copied over once, so the user stays logged in.
+        guard accessGroup != nil else { return nil }
+        let own = SimpleKeychain(service: service, accessGroup: nil, accessibility: .whenUnlocked, synchronizable: true)
+        guard let before = try? own.string(forKey: key) else { return nil }
         do {
-            try passwordKeychain().set(legacy, forKey: key)
-            try? passwordKeychain(synchronizable: false).deleteItem(forKey: key)
+            try passwordKeychain().set(before, forKey: key)
         } catch {
-            spLog("recoverPassword: legacy password not copied: \(error)")
+            spLog("recoverPassword: password not copied into the app group: \(error)")
         }
-        return legacy
+        return before
     }
 
     /// A device that upgrades while logged in never runs initialize or reInitialize, so its password item keeps

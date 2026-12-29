@@ -13,6 +13,11 @@ Changed
   app extension open the same database. An app with no extension had no reason to add an app group for the
   library, and the installation guide that said it must is gone; the README's Podfile and the `DatabaseSetup`
   sample are the whole installation.
+- An app that ran without an app group and adds one later keeps its account: the first `open` or `openOrReset`
+  with the group moves the database and its sidecars from the app's own directory into the group's container,
+  copies the database key into the group's access group, and the password and the library's preferences follow
+  on their first read. `openExisting` never does this (an extension leaves it to the app). The reverse, dropping
+  a group, is not supported.
 
 ## 1.3.5
 
