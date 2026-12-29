@@ -241,8 +241,8 @@ class StickProtocol():
     def _bundle_keys(self, user):
         """
         The user's active identity key, active signed prekey, one unused PreKey (marked used), the identity key
-        chain ending at the active key and the user's keys before the chain (`identity_keys_of`). To be called with the user's row locked (`select_for_update`) in the
-        caller's transaction: rotations write under that lock, so the identity key, the signed prekey and the chain
+        chain ending at the active key and the user's keys before the chain (`identity_keys_of`). To be called
+        with the user's row locked (`select_for_update`) in the caller's transaction: rotations write under that lock, so the identity key, the signed prekey and the chain
         come from one committed state. Read without it, a rotation committing between the reads handed out the old
         identity key with a signed prekey signed by the new one, which a client checking the signature refuses. The
         lock also serialises the PreKey handout, so two concurrent fetches cannot receive the same PreKey. Either
