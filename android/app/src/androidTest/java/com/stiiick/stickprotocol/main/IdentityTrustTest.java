@@ -293,6 +293,87 @@ public class IdentityTrustTest {
         assertNull(stickProtocol.trustedIdentity("00000000-0000-4000-8000-000000000000"));
     }
 
+    /** The keys the server serves beside a chain as the contact's keys before it (`prior_identity_keys`). */
+    private static JSONArray priorOf(IdentityKeyPair... identities) throws Exception {
+        JSONArray out = new JSONArray();
+        for (IdentityKeyPair identity : identities) {
+            JSONObject key = new JSONObject();
+            key.put("id", out.length() + 100);
+            key.put("public", Base64.encodeBytes(identity.getPublicKey().serialize()));
+            key.put("timestamp", "1600000000000");
+            out.put(key);
+        }
+        return out;
+    }
+
+    @Test
+    public void keysBeforeTheChainVouchForIncomingMaterialAndForRecordsPinnedBeforeIt() throws Exception {
+        ECKeyPair k0 = Curve.generateKeyPair(), k1 = Curve.generateKeyPair(), old = Curve.generateKeyPair(), stranger = Curve.generateKeyPair();
+        IdentityChain.Entry e0 = link(1, k0, null, null, "1700000000000"), e1 = link(2, k1, 1, k0, "1700000001000");
+        List<IdentityChain.Entry> chain = Arrays.asList(e0, e1);
+        byte[] p0 = e0.publicKey, p1 = e1.publicKey;
+        byte[] pOld = new IdentityKey(old.getPublicKey()).serialize(), pStranger = new IdentityKey(stranger.getPublicKey()).serialize();
+        List<byte[]> prior = Arrays.asList(pOld), none = new ArrayList<>();
+
+        // A pending key the chain does not list is a change, unless the server lists it as a key from before the chain.
+        assertEquals(IdentityChain.Status.CHANGED, IdentityChain.evaluate(p0, p1, 2, pOld, chain, none));
+        assertEquals(IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p1, 2, pOld, chain, prior));
+        assertEquals("a pending key the list does not name either", IdentityChain.Status.CHANGED, IdentityChain.evaluate(p0, p1, 2, pStranger, chain, prior));
+        assertEquals("the links are still judged", IdentityChain.Status.INVALID, IdentityChain.evaluate(p0, p1, 2, pOld, Arrays.asList(e0, link(2, k1, 1, stranger, "1700000001000")), prior));
+        // A record pinned to a key from before the chain: the chain is the contact's continuation when the list
+        // names the root or the key in use, else a change as before.
+        assertEquals(IdentityChain.Status.CHANGED, IdentityChain.evaluate(pOld, pOld, null, null, chain, none));
+        assertEquals(IdentityChain.Status.TRUSTED, IdentityChain.evaluate(pOld, pOld, null, null, chain, prior));
+        assertTrue(IdentityChain.continuesFromPrior(pOld, pOld, chain, prior));
+        assertFalse(IdentityChain.continuesFromPrior(pOld, pOld, chain, none));
+        assertFalse("a chain that reaches the key in use needs no continuation", IdentityChain.continuesFromPrior(pOld, p1, chain, Arrays.asList(pOld)));
+        assertEquals("a list naming another key is not the record's", IdentityChain.Status.CHANGED, IdentityChain.evaluate(pOld, pOld, null, null, chain, Arrays.asList(pStranger)));
+        assertEquals("a continuation must verify too", IdentityChain.Status.INVALID, IdentityChain.evaluate(pOld, pOld, null, null, Arrays.asList(e0, link(2, k1, 1, stranger, "1700000001000")), prior));
+        assertFalse(IdentityChain.continuesFromPrior(pOld, pOld, Arrays.asList(e0, link(2, k1, 1, stranger, "1700000001000")), prior));
+        // Without a list the decision is what it was.
+        assertEquals(IdentityChain.Status.TRUSTED, IdentityChain.evaluate(p0, p0, 1, null, chain));
+        // Parsing: the public key alone is read, and it must be a serialized identity key.
+        assertEquals(1, IdentityChain.parsePrior(priorOf(new IdentityKeyPair(new IdentityKey(old.getPublicKey()), old.getPrivateKey()))).size());
+        assertEquals(0, IdentityChain.parsePrior(null).size());
+        JSONArray broken = new JSONArray();
+        broken.put(new JSONObject().put("id", 1).put("public", Base64.encodeBytes(new byte[32])).put("timestamp", "1"));
+        try { IdentityChain.parsePrior(broken); throw new AssertionError("a 32-byte key is not a serialized identity key"); } catch (java.io.IOException expected) {}
+
+        // Through the store: a contact met in a message under a key from before its chain. The first bundle after
+        // the release serves a chain that does not reach that key, and names it beside the chain.
+        JSONObject registration = stickProtocol.initialize(USER, PASSWORD, null);
+        Peer before = new Peer();
+        assertEquals("hello", stickProtocol.decryptStickyKey(PEER, before.seal(registration, 0, "hello"), Preferences.getActiveIdentityKeyId(context)));
+        String beforePublic = Base64.encodeBytes(before.identity.getPublicKey().serialize());
+        assertEquals(beforePublic, stickProtocol.trustedIdentity(PEER).getString("root"));
+        stickProtocol.setIdentityVerified(PEER, true);
+        assertEquals("without the list, a change", "changed", stickProtocol.trustIdentity(PEER, json(chain)));
+        assertEquals("the record is untouched by a change", beforePublic, stickProtocol.trustedIdentity(PEER).getString("root"));
+        assertEquals("trusted", stickProtocol.trustIdentity(PEER, json(chain), priorOf(before.identity)));
+        JSONObject trusted = stickProtocol.trustedIdentity(PEER);
+        assertEquals("the chain's start is the root now", Base64.encodeBytes(p0), trusted.getString("root"));
+        assertEquals("its end the key in use", Base64.encodeBytes(p1), trusted.getString("lastSeen"));
+        assertFalse(trusted.has("pending"));
+        assertFalse("the safety number changed with the root", trusted.getBoolean("verified"));
+        assertEquals("the same chain again: trusted, and nothing to re-pin", "trusted", stickProtocol.trustIdentity(PEER, json(chain), priorOf(before.identity)));
+        assertEquals(Base64.encodeBytes(p0), stickProtocol.trustedIdentity(PEER).getString("root"));
+        // A later message under the old key (a sender key sealed before the release, fetched again): pending, then
+        // cleared by the list; the list cannot move the root or the key in use.
+        assertEquals("again", stickProtocol.decryptStickyKey(PEER, before.seal(registration, 1, "again"), Preferences.getActiveIdentityKeyId(context)));
+        assertEquals(beforePublic, stickProtocol.trustedIdentity(PEER).getString("pending"));
+        assertEquals("changed", stickProtocol.trustIdentity(PEER, json(chain)));
+        assertEquals("trusted", stickProtocol.trustIdentity(PEER, json(chain), priorOf(before.identity)));
+        trusted = stickProtocol.trustedIdentity(PEER);
+        assertFalse(trusted.has("pending"));
+        assertEquals(Base64.encodeBytes(p0), trusted.getString("root"));
+        assertEquals(Base64.encodeBytes(p1), trusted.getString("lastSeen"));
+        // A key the list names that is neither pending nor pinned changes nothing; a malformed list is refused whole.
+        Peer other = new Peer();
+        assertEquals("trusted", stickProtocol.trustIdentity(PEER, json(chain), priorOf(other.identity)));
+        assertEquals("invalid", stickProtocol.trustIdentity(PEER, json(chain), broken));
+        assertEquals(Base64.encodeBytes(p1), stickProtocol.trustedIdentity(PEER).getString("lastSeen"));
+    }
+
     @Test
     public void aRotationTheChainVouchesForMovesTheKeyInUse() throws Exception {
         stickProtocol.initialize(USER, PASSWORD, null);

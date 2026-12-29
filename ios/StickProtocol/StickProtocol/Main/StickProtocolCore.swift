@@ -437,6 +437,31 @@ enum IdentityChain {
         return linksVerify(chain, from: 0, verify: verify)
     }
 
+    /// Parses the keys the server serves beside a chain as the contact's keys the chain does not reach
+    /// (`prior_identity_keys`, server library 1.4.1; the handlers pass them as `priorIdentityKeys`): entries
+    /// `{id, public, timestamp}`, of which only the public key is read. Nil is an empty list. Throws on an entry
+    /// whose key is not a serialized identity key.
+    static func parsePrior(_ prior: [[String: Any]]?) throws -> [Data] {
+        return try (prior ?? []).map { entry in
+            guard let publicKey = spBase64(entry["public"]), publicKey.count == KeyLimits.publicKeyLength else {
+                throw SPError.malformedInput("prior identity keys: entry without a 33-byte public key")
+            }
+            return publicKey
+        }
+    }
+
+    /// Whether a verified chain that reaches neither the pinned root nor the key in use is still this contact's
+    /// continuation, because the root or the key in use is among the keys the server serves as the contact's keys
+    /// before the chain: a record pinned before chaining existed, or from a message sealed under a key from before
+    /// it. The caller then re-pins: the chain's start becomes the root, its end the key in use. The server's word,
+    /// as the root's own is at first contact (server/IDENTITY_CHAIN.md, "Keys before the chain").
+    static func continuesFromPrior(root: Data?, lastSeen: Data?, chain: [Entry], prior: [Data], verify: Verify) -> Bool {
+        guard let root = root, let lastSeen = lastSeen, !chain.isEmpty, !prior.isEmpty else { return false }
+        if chain.contains(where: { $0.publicKey == root || $0.publicKey == lastSeen }) { return false }
+        guard prior.contains(root) || prior.contains(lastSeen) else { return false }
+        return self.verify(chain, verify: verify)
+    }
+
     /// The trust decision for a contact. `root`, `lastSeen` and `lastSeenId` are the pinned record (root and last
     /// seen nil when the contact is new; the id nil when the key in use was met in a message and no chain has
     /// named it yet), `pending` a key that arrived in a message and is not `lastSeen`; `chain` is what the server
@@ -451,18 +476,25 @@ enum IdentityChain {
     /// - A chain reaching neither is a change the user must judge.
     /// - A pending key the chain does not list is a change too: something sent under a key the server does not
     ///   attribute to the contact. One it lists, even a retired key, is a message sealed before a rotation.
-    static func evaluate(root: Data?, lastSeen: Data?, lastSeenId: UInt32? = nil, pending: Data? = nil, chain: [Entry], verify: Verify) -> Status {
+    /// - With `prior`, the keys the server serves as the contact's keys the chain does not reach, two more cases
+    ///   are accepted on the server's word: a pending key found in `prior` (incoming material sealed under a key
+    ///   from before the chain), cleared like one the chain lists; and a record whose root or key in use is in
+    ///   `prior`, for which the chain is the contact's continuation (`continuesFromPrior`), so the caller re-pins.
+    ///   Neither touches the key a session is built towards: that is still the chain's end.
+    static func evaluate(root: Data?, lastSeen: Data?, lastSeenId: UInt32? = nil, pending: Data? = nil, chain: [Entry], prior: [Data] = [], verify: Verify) -> Status {
         guard !chain.isEmpty else { return .invalid }
         guard let root = root, let lastSeen = lastSeen else { return self.verify(chain, verify: verify) ? .pinned : .invalid }
         if let pending = pending {
             guard self.verify(chain, verify: verify) else { return .invalid }
-            guard chain.contains(where: { $0.publicKey == pending }) else { return .changed }
+            guard chain.contains(where: { $0.publicKey == pending }) || prior.contains(pending) else { return .changed }
         }
         let presented = chain[chain.count - 1]
         if presented.publicKey == lastSeen { return .trusted }
         guard self.verify(chain, verify: verify) else { return .invalid }
         if chain.contains(where: { $0.publicKey == lastSeen }) { return .trusted }
-        guard chain.contains(where: { $0.publicKey == root }) else { return .changed }
+        guard chain.contains(where: { $0.publicKey == root }) else {
+            return continuesFromPrior(root: root, lastSeen: lastSeen, chain: chain, prior: prior, verify: verify) ? .trusted : .changed
+        }
         if let lastSeenId = lastSeenId, presented.id <= lastSeenId { return .changed }
         return .trusted
     }

@@ -34,8 +34,12 @@ export type StickProtocol = {
     refreshIdentityKey: () => Promise<any>;
     /** Activates the identity key and signed prekey the last `refreshIdentityKey` prepared, after the server accepted them. */
     commitIdentityKeyRotation: () => Promise<boolean | void>;
-    /** Judges a contact's identity key chain against what the device trusts. */
-    trustIdentity: (userId: string, chain: IdentityChainEntry[]) => Promise<IdentityStatus>;
+    /**
+     * Judges a contact's identity key chain against what the device trusts. `priorIdentityKeys` are the contact's
+     * keys the chain does not reach, as the server serves them beside it (server library 1.4.1; Android 1.3.3 and
+     * iOS 1.3.5 read them, older libraries ignore the argument): accepted for incoming material only.
+     */
+    trustIdentity: (userId: string, chain: IdentityChainEntry[], priorIdentityKeys?: PriorIdentityKey[]) => Promise<IdentityStatus>;
     /** The user accepted a changed identity: the chain's start becomes the contact's new root. */
     acceptIdentity: (userId: string, chain: IdentityChainEntry[]) => Promise<boolean>;
     /** Contacts whose messages arrived under a key other than the one in use, not yet judged against the chain. */
@@ -72,6 +76,10 @@ export type IdentityStatus = 'pinned' | 'trusted' | 'changed' | 'invalid';
 
 /** One link of an identity key chain as the server serves it (`identity_key_chain`, `fetch-ik-chain`), camel-cased. */
 export type IdentityChainEntry = { id: number; public: string; prevKeyId: number | null; signature: string | null; timestamp: string | number };
+/** A key of the contact the chain does not reach (`priorIdentityKeys`, server library 1.4.1). */
+export type PriorIdentityKey = { id: number; public: string; timestamp: string | number };
+/** A contact's chain and the keys before it, as `fetch-ik-chain` serves them. */
+export type IdentityKeys = { chain: IdentityChainEntry[]; priorIdentityKeys: PriorIdentityKey[] };
 
 /** How a member is identified in `uploadPendingKey`: by their user id or by a one-time id of one of their devices. */
 export type MemberIdKind = 'user' | 'oneTime';
@@ -123,6 +131,20 @@ export class IdentityChangedError extends Error {
 function chainOf(bundle: Record<string, any>): IdentityChainEntry[] {
     if (Array.isArray(bundle.identityKeyChain)) return bundle.identityKeyChain;
     return [{ id: bundle.identityKeyId, public: bundle.identityKey, prevKeyId: null, signature: null, timestamp: '' }];
+}
+
+/**
+ * The keys before the chain a server answer carries (`priorIdentityKeys` on a bundle or a chain fetch, server
+ * library 1.4.1), or none for a server that does not send them. Present, it must be a list of entries with a
+ * string `public`: anything else is a typed error, since a half-read list would vouch for the wrong keys.
+ */
+function priorKeysOf(endpoint: string, data: Record<string, any>): PriorIdentityKey[] {
+    const prior = data.priorIdentityKeys;
+    if (prior === undefined || prior === null) return [];
+    if (!Array.isArray(prior) || !prior.every((entry) => isObject(entry) && typeof entry.public === 'string')) {
+        throw new StickProtocolHandlersError(endpoint, 'priorIdentityKeys', 'a list of keys');
+    }
+    return prior;
 }
 
 /**
@@ -294,12 +316,13 @@ export default class StickProtocolHandlers {
         // The chain must end at the key the session is about to be built against: a chain that vouches for some
         // other key says nothing about this bundle, and is treated as no chain at all.
         const chain = chainOf(bundle);
+        const prior = priorKeysOf('bundle', bundle);
         const end = chain[chain.length - 1];
         const endsAtBundleKey = isObject(end) && end.public === bundle.identityKey;
         // A standard session is addressed by the one-time id: that record is judged and pinned with the same
         // chain, so a message under another key is judged against the user's identity, not met as a first contact.
         for (const address of oneTimeId ? [memberId, oneTimeId] : [memberId]) {
-            const status: IdentityStatus = endsAtBundleKey ? await this.StickProtocol.trustIdentity(address, chain) : 'invalid';
+            const status: IdentityStatus = endsAtBundleKey ? await this.StickProtocol.trustIdentity(address, chain, prior) : 'invalid';
             if (status === 'pinned' || status === 'trusted') continue;
             if (this.identityMode === 'off') return;
             this.reportChange(memberId, status);
@@ -310,16 +333,24 @@ export default class StickProtocolHandlers {
 
     /** The identity key chain the server holds for `userId`, to its active key; `[]` when the user is unknown. */
     async fetchIdentityKeyChain(userId: string, stickId?: string | null): Promise<IdentityChainEntry[]> {
+        return (await this.fetchIdentityKeys(userId, stickId)).chain;
+    }
+
+    /**
+     * The chain the server holds for `userId`, to its active key, and the user's keys before it (`priorIdentityKeys`,
+     * empty from a server before library 1.4.1); an empty chain when the user is unknown.
+     */
+    async fetchIdentityKeys(userId: string, stickId?: string | null): Promise<IdentityKeys> {
         let res;
         try {
             res = await this.get('/api/fetch-ik-chain/', stickId ? { id: userId, stickId } : { id: userId });
         } catch (error) {
-            if (isNotFound(error)) return [];
+            if (isNotFound(error)) return { chain: [], priorIdentityKeys: [] };
             throw error;
         }
         const data = expectObject('fetch-ik-chain', res.data, 'response');
         if (!Array.isArray(data.chain)) throw new StickProtocolHandlersError('fetch-ik-chain', 'chain', 'a list');
-        return data.chain;
+        return { chain: data.chain, priorIdentityKeys: priorKeysOf('fetch-ik-chain', data) };
     }
 
     /**
@@ -345,12 +376,12 @@ export default class StickProtocolHandlers {
             if (mapped) this.unmappedPendingAddresses.delete(entry.userId);
             else if (this.unmappedPendingAddresses.has(entry.userId)) continue;
             const userId = mapped ?? entry.userId;
-            const chain = await this.fetchIdentityKeyChain(userId, stickId);
+            const { chain, priorIdentityKeys } = await this.fetchIdentityKeys(userId, stickId);
             if (chain.length === 0) {
                 if (!mapped) this.unmappedPendingAddresses.add(entry.userId);
                 continue;
             }
-            const status = await this.StickProtocol.trustIdentity(entry.userId, chain);
+            const status = await this.StickProtocol.trustIdentity(entry.userId, chain, priorIdentityKeys);
             statuses[entry.userId] = status;
             if (status === 'changed' || status === 'invalid') {
                 this.judgedPendingKeys.set(entry.userId, { key: entry.key, status, userId, judgedAt: this.now() });
@@ -380,10 +411,10 @@ export default class StickProtocolHandlers {
         if (!one) return null;
         const user = await this.StickProtocol.trustedIdentity(userId);
         if (user && !one.pending && (one.lastSeen === user.lastSeen || one.lastSeen === user.root)) return 'trusted';
-        const chain = await this.fetchIdentityKeyChain(userId, stickId);
+        const { chain, priorIdentityKeys } = await this.fetchIdentityKeys(userId, stickId);
         if (chain.length === 0) return null;
-        const userStatus = await this.StickProtocol.trustIdentity(userId, chain);
-        const status = await this.StickProtocol.trustIdentity(oneTimeId, chain);
+        const userStatus = await this.StickProtocol.trustIdentity(userId, chain, priorIdentityKeys);
+        const status = await this.StickProtocol.trustIdentity(oneTimeId, chain, priorIdentityKeys);
         const worst: IdentityStatus = status === 'changed' || status === 'invalid' ? status : userStatus;
         if (worst === 'changed' || worst === 'invalid') this.reportChange(userId, worst);
         return worst;

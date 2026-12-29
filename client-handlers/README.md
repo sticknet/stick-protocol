@@ -48,10 +48,11 @@ documents, instead of failing later on an undefined value. A result of the nativ
 | `fetch-standard-sks/` | POST | `fetchStandardSenderKey`, `checkStandardSessionKeys` | `stickId`, `keysToFetch`, `groupId` | `senderKeys` (by one-time id; null for a key nobody uploaded, an empty string for one already handed out, both skipped); since server 1.4.0 `identityKeyIds` (by one-time id, null when the uploader did not say), passed to `initStandardGroupSession` |
 | `upload-standard-sks/` | POST | `checkStandardSessionKeys` | `stickId`, `keysToUpload`: per one-time id the sealed key, or `{ key, identityKeyPublic }` with the recipient's identity public key from the session record when the native library offers `getRemoteIdentityKey` (server 1.4.0 resolves it to the key id) | — |
 | `update-active-spk/`, `update-active-ik/` | POST | `refreshSignedPreKey`, `refreshIdentityKey` | the key the native library returns; since 1.4.0 the identity key carries `signedPreKey`, the signed prekey it signed, and the server activates both at once, and `prevKeyId` with `signature`, the chain link signed by the key being replaced; the handlers then call the library's `commitIdentityKeyRotation`, so the device activates the pair only after the server did | — |
-| `fetch-ik-chain/` | GET | `resolvePendingIdentityChanges`, `acceptIdentity`, `safetyNumber` | `id`, optional `stickId` | `chain` (oldest first, each `id`, `public`, `prevKeyId`, `signature`, `timestamp`); 404 for an unknown user |
+| `fetch-ik-chain/` | GET | `resolvePendingIdentityChanges`, `acceptIdentity`, `safetyNumber` | `id`, optional `stickId` | `chain` (oldest first, each `id`, `public`, `prevKeyId`, `signature`, `timestamp`); `priorIdentityKeys` (server library 1.4.1: the user's keys the chain does not reach, each `id`, `public`, `timestamp`; absent from older servers); 404 for an unknown user |
 
 Both bundle fetches also return `identityKeyChain`, the chain ending at the bundle's identity key, which the
-handlers pass to the native library's `trustIdentity` before building a session (see below).
+handlers pass to the native library's `trustIdentity` before building a session (see below), and since server
+library 1.4.1 `priorIdentityKeys`, the user's keys the chain does not reach, passed with it.
 
 Every bundle fetch for a sticky session carries the session's `stickId`, so the server can authorise it by
 session membership: members of a Party who are neither connected nor in a common group with the caller are still

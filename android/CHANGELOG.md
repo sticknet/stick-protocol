@@ -1,5 +1,23 @@
 # Changelog (Android library)
 
+## 1.3.3
+
+Released December 2026 (tags `1.3.3` for Android, `ios-1.3.5` for iOS). Keys before the chain, with server library
+1.4.1 and handlers 1.4.2 (remediation plan row 12c): without this every account older than the chaining release
+was judged `changed` for every contact at its first login on the new app, since every sender key sealed before
+the release carries an identity key no chain reaches.
+
+Added
+- `trustIdentity(userId, chain, priorIdentityKeys)`: the keys the server serves beside the chain as the contact's
+  keys the chain does not reach (`prior_identity_keys`, server library 1.4.1). A pending key found among them is
+  accepted and cleared, as one the chain lists is: incoming material sealed under a key from before the chain. A
+  record whose root or key in use is among them (pinned before chaining existed, or from a message under such a
+  key) is re-pinned to the chain, its start as the root and its end as the key in use, with the verification
+  flag reset since the safety number follows the root. Both on the server's word, the trust the root itself gets
+  at first contact; the key a session is built towards is still the chain's end, which the handlers enforce. A
+  malformed list refuses the whole call as `invalid`. The two-argument `trustIdentity` is unchanged.
+- `IdentityChain.parsePrior`, `IdentityChain.continuesFromPrior` and `IdentityChain.evaluate(..., prior)`, pure.
+
 ## 1.3.2
 
 Released December 2026 (tags `1.3.2` for Android, `ios-1.3.2` for iOS). Two additions the app's audit release needs

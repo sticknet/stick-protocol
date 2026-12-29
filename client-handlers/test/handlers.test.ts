@@ -43,7 +43,7 @@ function fakeProtocol(overrides: Partial<Record<string, any>> = {}) {
         refreshSignedPreKey: async () => null,
         refreshIdentityKey: async () => null,
         commitIdentityKeyRotation: async () => { log.push('commitIdentityKeyRotation'); return true; },
-        trustIdentity: async (userId: string, chain: any[]) => { log.push(`trustIdentity:${userId}:${chain.map((c) => c.public).join(',')}`); return 'trusted'; },
+        trustIdentity: async (userId: string, chain: any[], prior?: any[]) => { log.push(`trustIdentity:${userId}:${chain.map((c) => c.public).join(',')}${prior && prior.length ? '|prior:' + prior.map((k) => k.public).join(',') : ''}`); return 'trusted'; },
         acceptIdentity: async (userId: string) => { log.push(`acceptIdentity:${userId}`); return true; },
         pendingIdentityChanges: async () => [],
         trustedIdentity: async () => null,
@@ -393,6 +393,41 @@ test('a bundle\'s identity key chain is judged before the session is built, and 
     const members = { [OTHER]: chainBundle('K7'), 'c4f6e0e2-5d6b-4f3b-9d0a-0f1e2d3c4b5b': chainBundle('K8') };
     await handlers(fakeAxios({ '/api/fetch-pkbs/': () => ({ bundles: members, usersId: Object.keys(members) }), '/api/upload-sks/': () => ({}) }), bulk).uploadSenderKeys(STICK_ID, Object.keys(members));
     assert.deepEqual(bulk.log.filter((l: string) => l.startsWith('trustIdentity')), [`trustIdentity:${OTHER}:root,K7`, 'trustIdentity:c4f6e0e2-5d6b-4f3b-9d0a-0f1e2d3c4b5b:root,K8']);
+});
+
+test('the keys before a chain travel with it to the library, from bundles and from chain fetches', async () => {
+    const prior = [{ id: 1, public: 'K1', timestamp: '1' }, { id: 2, public: 'K2', timestamp: '1' }];
+    // A bundle that names keys before its chain: judged with them, for the user and the one-time address alike.
+    const protocol = fakeProtocol();
+    await handlers(fakeAxios({ '/api/fetch-pkb/': () => ({ ...chainBundle('K7'), priorIdentityKeys: prior }), '/api/upload-sk/': () => ({}) }), protocol).checkPairwiseSession(OTHER, 'otid-b');
+    assert.deepEqual(protocol.log, [`trustIdentity:${OTHER}:root,K7|prior:K1,K2`, 'trustIdentity:otid-b:root,K7|prior:K1,K2', 'initPairwiseSession']);
+    // A pending key is judged with the keys the chain fetch serves beside the chain; a server without them serves none.
+    const pending = fakeProtocol({ pendingIdentityChanges: async () => [{ userId: OTHER, key: 'K1' }] });
+    const sph = handlers(fakeAxios({ '/api/fetch-ik-chain/': () => ({ chain: chainBundle('K7').identityKeyChain, priorIdentityKeys: prior }) }), pending);
+    await sph.resolvePendingIdentityChanges();
+    assert.deepEqual(pending.log, [`trustIdentity:${OTHER}:root,K7|prior:K1,K2`]);
+    assert.deepEqual(await sph.fetchIdentityKeys(OTHER), { chain: chainBundle('K7').identityKeyChain, priorIdentityKeys: prior });
+    const older = handlers(fakeAxios({ '/api/fetch-ik-chain/': () => ({ chain: chainBundle('K7').identityKeyChain }) }), fakeProtocol());
+    assert.deepEqual(await older.fetchIdentityKeys(OTHER), { chain: chainBundle('K7').identityKeyChain, priorIdentityKeys: [] });
+    assert.deepEqual(await older.fetchIdentityKeyChain(OTHER), chainBundle('K7').identityKeyChain);
+    assert.deepEqual(await handlers(fakeAxios({ '/api/fetch-ik-chain/': () => notFound() }), fakeProtocol()).fetchIdentityKeys(OTHER), { chain: [], priorIdentityKeys: [] });
+    // The one-time record reconciliation before a standard send judges with them too.
+    const standard = fakeProtocol({
+        pairwiseSessionExists: async () => true,
+        sessionExists: async () => true,
+        trustedIdentity: async (id: string) => (id === 'otid-b' ? { root: 'K1', lastSeen: 'K1', verified: false } : { root: 'root', lastSeen: 'K7', verified: false }),
+        getRemoteIdentityKey: async () => 'K7',
+    });
+    const axios = fakeAxios({
+        '/api/fetch-ik-chain/': () => ({ chain: chainBundle('K7').identityKeyChain, priorIdentityKeys: prior }),
+        '/api/fetch-uploaded-sks/': () => ({ members: {} }),
+        '/api/upload-standard-sks/': () => ({}),
+    });
+    await handlers(axios, standard).checkStandardSessionKeys('group', STICK_ID, [{ id: OTHER, oneTimeId: 'otid-b' }]);
+    assert.deepEqual(standard.log.filter((l: string) => l.startsWith('trustIdentity')), [`trustIdentity:${OTHER}:root,K7|prior:K1,K2`, 'trustIdentity:otid-b:root,K7|prior:K1,K2']);
+    // A list that is not a list of keys is a typed error, on a bundle and on a chain fetch.
+    await assert.rejects(handlers(fakeAxios({ '/api/fetch-pkb/': () => ({ ...chainBundle('K7'), priorIdentityKeys: 'K1' }) }), fakeProtocol()).checkPairwiseSession(OTHER, 'otid-b'), StickProtocolHandlersError);
+    await assert.rejects(handlers(fakeAxios({ '/api/fetch-ik-chain/': () => ({ chain: [], priorIdentityKeys: [{ id: 1 }] }) }), fakeProtocol()).fetchIdentityKeys(OTHER), StickProtocolHandlersError);
 });
 
 test('an identity change is reported in mode warn, refused in mode enforce and silent in mode off', async () => {

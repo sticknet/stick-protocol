@@ -1044,15 +1044,33 @@ public class SP {
      * `changed` and `invalid`.
      */
     public func trustIdentity(userId: String, chain: [[String: Any]]) -> String {
-        guard let manager = try? encryptionManager(), let entries = try? IdentityChain.parse(chain) else { return IdentityChain.Status.invalid.rawValue }
+        return trustIdentity(userId: userId, chain: chain, priorIdentityKeys: nil)
+    }
+
+    /**
+     * As above, with `priorIdentityKeys` the keys the server serves beside the chain as the contact's keys the
+     * chain does not reach (`prior_identity_keys`, server library 1.4.1; nil or empty when it serves none). A
+     * pending key found among them is accepted and cleared, as one the chain lists is: incoming material sealed
+     * under a key from before the chain. A record whose root or key in use is among them (pinned before chaining
+     * existed, or from a message under such a key) is re-pinned to the chain, its start as the root and its end as
+     * the key in use, and its verification resets since the safety number follows the root. Both on the server's
+     * word, the trust the root itself gets at first contact; the key a session is built towards is still the
+     * chain's end (server/IDENTITY_CHAIN.md, "Keys before the chain").
+     */
+    public func trustIdentity(userId: String, chain: [[String: Any]], priorIdentityKeys: [[String: Any]]?) -> String {
+        guard let manager = try? encryptionManager(), let entries = try? IdentityChain.parse(chain),
+              let prior = try? IdentityChain.parsePrior(priorIdentityKeys) else { return IdentityChain.Status.invalid.rawValue }
         let record = manager.storage.contactIdentityRecord(forAddressName: userId)
-        let status = IdentityChain.evaluate(root: record?.root, lastSeen: record?.lastSeen, lastSeenId: record?.lastSeenId, pending: record?.pending, chain: entries, verify: verifier(manager))
+        let verify = verifier(manager)
+        let status = IdentityChain.evaluate(root: record?.root, lastSeen: record?.lastSeen, lastSeenId: record?.lastSeenId, pending: record?.pending, chain: entries, prior: prior, verify: verify)
         if let last = entries.last {
             switch status {
             case .pinned:
                 manager.storage.storeContactIdentity(.init(root: entries[0].publicKey, lastSeen: last.publicKey, lastSeenId: last.id), forAddressName: userId)
             case .trusted:
-                if var record = record, record.lastSeen != last.publicKey || record.pending != nil || record.lastSeenId == nil {
+                if IdentityChain.continuesFromPrior(root: record?.root, lastSeen: record?.lastSeen, chain: entries, prior: prior, verify: verify) {
+                    manager.storage.storeContactIdentity(.init(root: entries[0].publicKey, lastSeen: last.publicKey, lastSeenId: last.id), forAddressName: userId)
+                } else if var record = record, record.lastSeen != last.publicKey || record.pending != nil || record.lastSeenId == nil {
                     record.lastSeen = last.publicKey
                     record.lastSeenId = last.id
                     record.pending = nil

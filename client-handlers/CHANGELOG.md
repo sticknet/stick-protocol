@@ -1,5 +1,19 @@
 # Changelog (client handlers)
 
+## 1.4.2
+
+Keys before the chain, with server library 1.4.1, Android 1.3.3 and iOS 1.3.5 (remediation plan row 12c).
+
+Added
+- `priorIdentityKeys`, the contact's keys the chain does not reach as the server serves them beside a bundle's
+  chain and in `fetch-ik-chain/` (server library 1.4.1), are passed to the native library's `trustIdentity` as a
+  third argument on every path that judges a chain: bundles, pending keys and the one-time record check before a
+  standard send. The library accepts a key from the list for incoming material only (an older library ignores
+  the argument). A server that does not send the list is read as sending none; a list that is not a list of keys
+  is a typed error. `fetchIdentityKeys(userId, stickId?)` returns `{chain, priorIdentityKeys}`;
+  `fetchIdentityKeyChain` is unchanged and returns the chain alone. `StickProtocol.trustIdentity` in the type
+  takes the optional third argument; `PriorIdentityKey` and `IdentityKeys` are exported.
+
 ## 1.4.1
 
 Released 28 December 2026 (tag `handlers-1.4.1`).

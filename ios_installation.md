@@ -13,7 +13,7 @@ and the second line makes that resolve to the signal-release fork the library is
 ```ruby
 use_frameworks! :linkage => :static
 
-pod 'StickProtocol', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.4/ios/StickProtocol/StickProtocol.podspec'
+pod 'StickProtocol', :podspec => 'https://raw.githubusercontent.com/sticknet/stick-protocol/ios-1.3.5/ios/StickProtocol/StickProtocol.podspec'
 pod 'YapDatabase/SQLCipher', :git => 'https://github.com/signalapp/YapDatabase.git', branch: 'signal-release', :modular_headers => true
 ```
 
