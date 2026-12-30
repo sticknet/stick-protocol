@@ -5,7 +5,7 @@ sequences an app needs around the native library (sticky-session set-up, sender-
 key rotation). They are one implementation; an integrator may write their own in any language.
 
 ```
-yarn add stick-protocol-handlers
+yarn add https://github.com/sticknet/stick-protocol/releases/download/handlers-1.4.2/stick-protocol-handlers-1.4.2.tgz
 ```
 
 ```ts

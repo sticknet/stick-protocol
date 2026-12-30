@@ -95,7 +95,7 @@ need.
 
 This is a server library for the Stick protocol in Python for Django. If you have a Django server you can use this
 library. If not, you can easily implement your own.
-The <a href="https://github.com/stickapp/stick-protocol/blob/main/server/stick_protocol/stick_protocol.py">main
+The <a href="https://github.com/sticknet/stick-protocol/blob/main/server/stick_protocol/stick_protocol.py">main
 StickProtocol python class<a/> includes full usage documentation needed on the server.
 
 ```
@@ -111,7 +111,7 @@ The <a href="https://github.com/sticknet/stick-protocol/blob/main/client-handler
 TypeScript class</a> contains full usage documentation.
 
 ```
-yarn add stick-protocol-handlers@1.4.1
+yarn add https://github.com/sticknet/stick-protocol/releases/download/handlers-1.4.2/stick-protocol-handlers-1.4.2.tgz
 ```
 
 ## Verification Tests
