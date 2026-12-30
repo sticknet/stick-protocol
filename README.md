@@ -110,9 +110,6 @@ free to write their own handlers. They can be implemented in any programming lan
 The <a href="https://github.com/sticknet/stick-protocol/blob/main/client-handlers/src/StickProtocolHandlers.ts">main
 TypeScript class</a> contains full usage documentation.
 
-Releases since 1.4.0 are published as a tarball on the GitHub release of their tag (the npm registry still holds
-1.2.3):
-
 ```
 yarn add https://github.com/sticknet/stick-protocol/releases/download/handlers-1.4.2/stick-protocol-handlers-1.4.2.tgz
 ```

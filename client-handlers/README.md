@@ -4,9 +4,6 @@ Common client-side handlers for the [Stick protocol](https://github.com/sticknet
 sequences an app needs around the native library (sticky-session set-up, sender-key distribution, prekey refills,
 key rotation). They are one implementation; an integrator may write their own in any language.
 
-Releases since 1.4.0 are published as a tarball on the GitHub release of their tag (the npm registry still holds
-1.2.3):
-
 ```
 yarn add https://github.com/sticknet/stick-protocol/releases/download/handlers-1.4.2/stick-protocol-handlers-1.4.2.tgz
 ```
