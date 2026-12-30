@@ -34,8 +34,8 @@ open class EncryptionManager {
         }
     }
 
-    init(accessGroup: String, databaseConnection: YapDatabaseConnection) throws {
-        guard let userId = (UserDefaults(suiteName: accessGroup) ?? .standard).string(forKey: SPDefaultsKey.userId) else {
+    init(accessGroup: String?, databaseConnection: YapDatabaseConnection) throws {
+        guard let userId = SP.defaults(accessGroup: accessGroup).string(forKey: SPDefaultsKey.userId) else {
             throw SPEncryptionError.noUser
         }
         self.storage = StorageManager(userId: userId, accessGroup: accessGroup, databaseConnection: databaseConnection, delegate: nil)

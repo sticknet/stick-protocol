@@ -82,6 +82,60 @@ final class StickProtocolDatabaseTests: XCTestCase {
         return Set((try? FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)) ?? [])
     }
 
+    // MARK: - Where the database lives
+
+    func testWithoutAnAppGroupTheDatabaseIsInApplicationSupport() throws {
+        let location = try XCTUnwrap(StickProtocolDatabase.databaseURL(appGroup: nil))
+        let support = try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+        XCTAssertEqual(location, support.appendingPathComponent(StickProtocolDatabase.ownDirectoryName, isDirectory: true)
+                                        .appendingPathComponent(StickProtocolDatabase.fileName))
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: location.deletingLastPathComponent().path, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue, "the directory is created so that the first open can create the file")
+        // Nothing is there yet, and saying so is not an error.
+        XCTAssertFalse(try StickProtocolDatabase.deleteDatabase(appGroup: nil))
+        // With an app group the path is the group's container, as it has always been. (The simulator answers a
+        // container for any identifier; a device answers nil for one the app is not entitled to.)
+        let grouped = try XCTUnwrap(StickProtocolDatabase.databaseURL(appGroup: "group.stick.protocol.tests"))
+        XCTAssertEqual(grouped.lastPathComponent, StickProtocolDatabase.fileName)
+        XCTAssertNotEqual(grouped, location)
+    }
+
+    func testADatabaseFromBeforeTheAppGroupIsAdoptedIntoIt() throws {
+        // `url` stands for the app's own directory; the group's container is another directory.
+        let groupDir = FileManager.default.temporaryDirectory.appendingPathComponent("spdb-group-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: groupDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: groupDir) }
+        let group = groupDir.appendingPathComponent(StickProtocolDatabase.fileName)
+        let ownStore = InMemoryKeyStore(), groupStore = InMemoryKeyStore()
+        // Nothing to adopt while the app has no database.
+        XCTAssertFalse(try StickProtocolDatabase.adoptDatabase(from: url, to: group, ownKeyStore: ownStore, keyStore: groupStore))
+        try withDatabase {
+            let database = try StickProtocolDatabase.open(at: url, keyStore: ownStore)
+            database.newConnection().readWrite { $0.setObject("kept", forKey: "k", inCollection: "SPIdentityKey") }
+            return database
+        }
+        XCTAssertTrue(try StickProtocolDatabase.adoptDatabase(from: url, to: group, ownKeyStore: ownStore, keyStore: groupStore))
+        XCTAssertEqual(groupStore.keySpecHex, ownStore.keySpecHex, "the key follows the database into the group's access group")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "moved, not copied")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: group.path))
+        try withDatabase {
+            let database = try StickProtocolDatabase.open(at: group, keyStore: groupStore)
+            XCTAssertEqual(read(database, key: "k"), "kept")
+            return database
+        }
+        // Once the group has a database, a database in the app's own directory is left alone.
+        try withDatabase { try StickProtocolDatabase.open(at: url, keyStore: InMemoryKeyStore()) }
+        XCTAssertFalse(try StickProtocolDatabase.adoptDatabase(from: url, to: group, ownKeyStore: ownStore, keyStore: groupStore))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        // A key already in the group's store is not replaced.
+        let other = InMemoryKeyStore(); other.keySpecHex = groupStore.keySpecHex
+        let fresh = InMemoryKeyStore(); fresh.keySpecHex = StickProtocolDatabase.generateKeySpecHex()
+        try? FileManager.default.removeItem(at: group)
+        XCTAssertTrue(try StickProtocolDatabase.adoptDatabase(from: url, to: group, ownKeyStore: fresh, keyStore: other))
+        XCTAssertEqual(other.keySpecHex, groupStore.keySpecHex)
+    }
+
     // MARK: - Migration
 
     func testLegacyPlaintextFileIsEncryptedInPlaceAndDataSurvives() throws {

@@ -16,9 +16,13 @@ public class SP {
 
     let db: YapDatabase
     let service: String
-    let accessGroup: String
+    /// The app group, when the app has one: its Keychain access group holds the password and the database key, and
+    /// its `UserDefaults` suite the library's preferences, so an app extension sees the same account. Nil (since
+    /// 1.3.6) for an app without one: the app's own Keychain and standard defaults. An app with no extension has
+    /// no reason to add an app group for the library.
+    let accessGroup: String?
 
-    public init(service: String, accessGroup: String, db: YapDatabase) {
+    public init(service: String, accessGroup: String? = nil, db: YapDatabase) {
         self.db = db
         self.service = service
         self.accessGroup = accessGroup
@@ -27,7 +31,20 @@ public class SP {
     // MARK: - Shared plumbing
 
     private var defaults: UserDefaults {
-        return UserDefaults(suiteName: accessGroup) ?? .standard
+        return SP.defaults(accessGroup: accessGroup)
+    }
+
+    /// The library's preferences: the app group's suite when there is one, the standard defaults otherwise. An app
+    /// that ran without a group and now has one finds its account in the standard defaults and not in the suite;
+    /// the library's own keys are then copied over once, so the user stays logged in.
+    static func defaults(accessGroup: String?) -> UserDefaults {
+        guard let accessGroup = accessGroup, let suite = UserDefaults(suiteName: accessGroup) else { return .standard }
+        if suite.string(forKey: SPDefaultsKey.userId) == nil, UserDefaults.standard.string(forKey: SPDefaultsKey.userId) != nil {
+            for key in SPDefaultsKey.all {
+                if let value = UserDefaults.standard.object(forKey: key) { suite.set(value, forKey: key) }
+            }
+        }
+        return suite
     }
 
     /// Serialises every operation that advances or replaces one of this account's own sender-key chains:
@@ -1687,17 +1704,27 @@ public class SP {
             migratePasswordItemIfNeeded(password: stored, key: key)
             return stored
         }
-        guard let legacy = try? passwordKeychain(synchronizable: false).string(forKey: key) else {
-            return nil
+        if let legacy = try? passwordKeychain(synchronizable: false).string(forKey: key) {
+            // Copy the pre-synchronisation item over, and remove it only once the protected item is in place.
+            do {
+                try passwordKeychain().set(legacy, forKey: key)
+                try? passwordKeychain(synchronizable: false).deleteItem(forKey: key)
+            } catch {
+                spLog("recoverPassword: legacy password not copied: \(error)")
+            }
+            return legacy
         }
-        // Copy the pre-synchronisation item over, and remove it only once the protected item is in place.
+        // An app that ran without an app group and now has one: the password is in the app's own Keychain, not in
+        // the group's access group. Copied over once, so the user stays logged in.
+        guard accessGroup != nil else { return nil }
+        let own = SimpleKeychain(service: service, accessGroup: nil, accessibility: .whenUnlocked, synchronizable: true)
+        guard let before = try? own.string(forKey: key) else { return nil }
         do {
-            try passwordKeychain().set(legacy, forKey: key)
-            try? passwordKeychain(synchronizable: false).deleteItem(forKey: key)
+            try passwordKeychain().set(before, forKey: key)
         } catch {
-            spLog("recoverPassword: legacy password not copied: \(error)")
+            spLog("recoverPassword: password not copied into the app group: \(error)")
         }
-        return legacy
+        return before
     }
 
     /// A device that upgrades while logged in never runs initialize or reInitialize, so its password item keeps
@@ -1760,14 +1787,14 @@ enum PasswordItem {
     /// Written to the defaults once the stored item carries `accessibility`; bump when the class changes.
     static let accessibilityMarker = "whenUnlocked"
 
-    static func update(service: String, accessGroup: String, account: String, data: Data, accessibility: CFString) -> OSStatus {
-        let query: [String: Any] = [
+    static func update(service: String, accessGroup: String?, account: String, data: Data, accessibility: CFString) -> OSStatus {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecAttrAccessGroup as String: accessGroup,
             kSecAttrSynchronizable as String: kCFBooleanTrue as Any,
         ]
+        if let accessGroup = accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
         let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: accessibility,

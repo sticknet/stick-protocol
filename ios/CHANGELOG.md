@@ -1,5 +1,24 @@
 # Changelog (iOS library)
 
+## 1.3.6
+
+Released December 2026 (tag `ios-1.3.6`; iOS only). An app group is no longer required.
+
+Changed
+- `StickProtocolDatabase.open`, `openExisting`, `openOrReset`, `deleteDatabase` and `databaseURL` take an optional
+  `appGroup`; `SP(service:accessGroup:db:)` an optional `accessGroup`, nil by default. Without an app group the
+  database lives in `<Application Support>/StickProtocol/database.sqlite` in the app's own container, its key and
+  the password in the app's own Keychain, and the library's preferences in the standard `UserDefaults`. With one,
+  everything is where it was: the group's container, its access group, its defaults suite, which is what lets an
+  app extension open the same database. An app with no extension had no reason to add an app group for the
+  library, and the installation guide that said it must is gone; the README's Podfile and the `DatabaseSetup`
+  sample are the whole installation.
+- An app that ran without an app group and adds one later keeps its account: the first `open` or `openOrReset`
+  with the group moves the database and its sidecars from the app's own directory into the group's container,
+  copies the database key into the group's access group, and the password and the library's preferences follow
+  on their first read. `openExisting` never does this (an extension leaves it to the app). The reverse, dropping
+  a group, is not supported.
+
 ## 1.3.5
 
 Released December 2026 (tag `ios-1.3.5`; Android 1.3.3). Keys before the chain, with server library 1.4.1 and
@@ -241,6 +260,6 @@ Changed
 - The library builds for iOS 15 and later (its dependencies no longer build for less, and
   neither does current Xcode).
 - The `DatabaseSetup` sample is now Swift and opens the database through
-  `StickProtocolDatabase`; `ios_installation.md` describes the migration and the reset
+  `StickProtocolDatabase`; the sample and `StickProtocolDatabase`'s header describe the migration and the reset
   case. Opening the database with a plain `YapDatabase(path:)` no longer works once a
   database has been encrypted.

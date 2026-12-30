@@ -8,7 +8,7 @@ public protocol StorageManagerDelegate: AnyObject {
 open class StorageManager: NSObject {
     public let databaseConnection: YapDatabaseConnection
     public let userId: String
-    public let accessGroup: String
+    public let accessGroup: String?
     open weak var delegate: StorageManagerDelegate?
     /// When set, the identity key this store serves instead of the active one: what a pairwise decryption of a
     /// message encrypted to an older identity key of this account needs. Nothing global changes, so a rotation or
@@ -16,7 +16,7 @@ open class StorageManager: NSObject {
     /// duration of the call.
     public var boundIdentityKeyId: UInt32?
 
-    public init(userId: String, accessGroup: String, databaseConnection: YapDatabaseConnection, delegate: StorageManagerDelegate?) {
+    public init(userId: String, accessGroup: String?, databaseConnection: YapDatabaseConnection, delegate: StorageManagerDelegate?) {
         self.databaseConnection = databaseConnection
         self.delegate = delegate
         self.userId = userId
@@ -24,7 +24,7 @@ open class StorageManager: NSObject {
     }
 
     private var defaults: UserDefaults {
-        return UserDefaults(suiteName: accessGroup) ?? .standard
+        return SP.defaults(accessGroup: accessGroup)
     }
 
     public func generateIdentityKeyPair() -> SPIdentity {
