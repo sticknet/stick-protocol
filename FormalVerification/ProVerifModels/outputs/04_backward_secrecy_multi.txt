@@ -1,0 +1,227 @@
+Process 0 (that is, the initial process):
+{1}let aSigPubY: G = pk(aSigPrivY) in
+(
+    {2}!
+    {3}let kdfInputX: bitstring = mac(aChainKeyX,nil) in
+    {4}let messageKeyX: bitstring = hkdf_mk(kdfInputX,nil) in
+    {5}let postXEnc: bitstring = senc(postX,messageKeyX) in
+    {6}let postXSigned: bitstring = sign(postXEnc,aSigPrivX) in
+    {7}out(c, (pk(aSigPrivX),postXEnc,postXSigned));
+    {8}phase 1;
+    {9}out(c, aChainKeyX);
+    {10}let aSigPubY_1: G = pk(aSigPrivY) in
+    {11}let kdfInputY: bitstring = mac(aChainKeyY,nil) in
+    {12}let messageKeyY: bitstring = hkdf_mk(kdfInputY,nil) in
+    {13}let postYEnc: bitstring = senc(postY,messageKeyY) in
+    {14}let postYSigned: bitstring = sign(postYEnc,aSigPrivY) in
+    {15}event AliceSends(aSigPubY_1,postYEnc);
+    {16}out(c, (aSigPubY_1,postYEnc,postYSigned))
+) | (
+    {17}!
+    {18}phase 1;
+    {19}in(c, (=aSigPubY,postYEnc_1: bitstring,postYSigned_1: bitstring));
+    {20}let kdfInput: bitstring = mac(aChainKeyY,nil) in
+    {21}let messageKeyYB: bitstring = hkdf_mk(kdfInput,nil) in
+    {22}if (checksign(postYSigned_1,aSigPubY) = postYEnc_1) then
+    {23}let postYDec: bitstring = sdec(postYEnc_1,messageKeyYB) in
+    {24}event BobReceives(aSigPubY,postYEnc_1)
+)
+
+--  Process 1 (that is, process 0, with let moved downwards):
+(
+    {2}!
+    {3}let kdfInputX: bitstring = mac(aChainKeyX,nil) in
+    {4}let messageKeyX: bitstring = hkdf_mk(kdfInputX,nil) in
+    {5}let postXEnc: bitstring = senc(postX,messageKeyX) in
+    {6}let postXSigned: bitstring = sign(postXEnc,aSigPrivX) in
+    {7}out(c, (pk(aSigPrivX),postXEnc,postXSigned));
+    {8}phase 1;
+    {9}out(c, aChainKeyX);
+    {11}let kdfInputY: bitstring = mac(aChainKeyY,nil) in
+    {12}let messageKeyY: bitstring = hkdf_mk(kdfInputY,nil) in
+    {13}let postYEnc: bitstring = senc(postY,messageKeyY) in
+    {10}let aSigPubY_1: G = pk(aSigPrivY) in
+    {15}event AliceSends(aSigPubY_1,postYEnc);
+    {14}let postYSigned: bitstring = sign(postYEnc,aSigPrivY) in
+    {16}out(c, (aSigPubY_1,postYEnc,postYSigned))
+) | (
+    {17}!
+    {18}phase 1;
+    {1}let aSigPubY: G = pk(aSigPrivY) in
+    {19}in(c, (=aSigPubY,postYEnc_1: bitstring,postYSigned_1: bitstring));
+    {22}if (checksign(postYSigned_1,aSigPubY) = postYEnc_1) then
+    {20}let kdfInput: bitstring = mac(aChainKeyY,nil) in
+    {21}let messageKeyYB: bitstring = hkdf_mk(kdfInput,nil) in
+    {23}let postYDec: bitstring = sdec(postYEnc_1,messageKeyYB) in
+    {24}event BobReceives(aSigPubY,postYEnc_1)
+)
+
+-- Query not attacker_p1(postX[]) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query not attacker_p1(postX[])
+goal reachable: attacker_p1(postX[])
+
+Derivation:
+
+1. Using the function nil the attacker may obtain nil in phase 1.
+attacker_p1(nil).
+
+2. The message aChainKeyX[] may be sent to the attacker in phase 1 at output {9}.
+attacker_p1(aChainKeyX[]).
+
+3. By 2, the attacker may know aChainKeyX[] in phase 1.
+By 1, the attacker may know nil in phase 1.
+Using the function mac the attacker may obtain mac(aChainKeyX[],nil) in phase 1.
+attacker_p1(mac(aChainKeyX[],nil)).
+
+4. By 3, the attacker may know mac(aChainKeyX[],nil) in phase 1.
+By 1, the attacker may know nil in phase 1.
+Using the function hkdf_mk the attacker may obtain hkdf_mk(mac(aChainKeyX[],nil),nil) in phase 1.
+attacker_p1(hkdf_mk(mac(aChainKeyX[],nil),nil)).
+
+5. The message (pk(aSigPrivX[]),senc(postX[],hkdf_mk(mac(aChainKeyX[],nil),nil)),sign(senc(postX[],hkdf_mk(mac(aChainKeyX[],nil),nil)),aSigPrivX[])) may be sent to the attacker at output {7}.
+attacker((pk(aSigPrivX[]),senc(postX[],hkdf_mk(mac(aChainKeyX[],nil),nil)),sign(senc(postX[],hkdf_mk(mac(aChainKeyX[],nil),nil)),aSigPrivX[]))).
+
+6. By 5, the attacker may know (pk(aSigPrivX[]),senc(postX[],hkdf_mk(mac(aChainKeyX[],nil),nil)),sign(senc(postX[],hkdf_mk(mac(aChainKeyX[],nil),nil)),aSigPrivX[])).
+Using the function 2-proj-3-tuple the attacker may obtain senc(postX[],hkdf_mk(mac(aChainKeyX[],nil),nil)).
+attacker(senc(postX[],hkdf_mk(mac(aChainKeyX[],nil),nil))).
+
+7. By 6, the attacker may know senc(postX[],hkdf_mk(mac(aChainKeyX[],nil),nil)).
+So the attacker may know senc(postX[],hkdf_mk(mac(aChainKeyX[],nil),nil)) in phase 1.
+attacker_p1(senc(postX[],hkdf_mk(mac(aChainKeyX[],nil),nil))).
+
+8. By 7, the attacker may know senc(postX[],hkdf_mk(mac(aChainKeyX[],nil),nil)) in phase 1.
+By 4, the attacker may know hkdf_mk(mac(aChainKeyX[],nil),nil) in phase 1.
+Using the function sdec the attacker may obtain postX[] in phase 1.
+attacker_p1(postX[]).
+
+9. By 8, attacker_p1(postX[]).
+The goal is reached, represented in the following fact:
+attacker_p1(postX[]).
+
+
+A more detailed output of the traces is available with
+  set traceDisplay = long.
+
+out(c, (~M,~M_1,~M_2)) with ~M = pk(aSigPrivX), ~M_1 = senc(postX,hkdf_mk(mac(aChainKeyX,nil),nil)), ~M_2 = sign(senc(postX,hkdf_mk(mac(aChainKeyX,nil),nil)),aSigPrivX) at {7} in copy a
+
+out(c, (~M_3,~M_4,~M_5)) with ~M_3 = pk(aSigPrivX), ~M_4 = senc(postX,hkdf_mk(mac(aChainKeyX,nil),nil)), ~M_5 = sign(senc(postX,hkdf_mk(mac(aChainKeyX,nil),nil)),aSigPrivX) at {7} in copy a_1
+
+out(c, ~M_6) with ~M_6 = aChainKeyX at {9} in copy a
+
+event AliceSends(pk(aSigPrivY),senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil))) at {15} in copy a
+
+out(c, (~M_7,~M_8,~M_9)) with ~M_7 = pk(aSigPrivY), ~M_8 = senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil)), ~M_9 = sign(senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil)),aSigPrivY) at {16} in copy a
+
+out(c, ~M_10) with ~M_10 = aChainKeyX at {9} in copy a_1
+
+event AliceSends(pk(aSigPrivY),senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil))) at {15} in copy a_1
+
+out(c, (~M_11,~M_12,~M_13)) with ~M_11 = pk(aSigPrivY), ~M_12 = senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil)), ~M_13 = sign(senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil)),aSigPrivY) at {16} in copy a_1
+
+The attacker has the message sdec(~M_1,hkdf_mk(mac(~M_6,nil),nil)) = postX in phase 1.
+A trace has been found.
+RESULT not attacker_p1(postX[]) is false.
+-- Query not attacker_p1(postY[]) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query not attacker_p1(postY[])
+RESULT not attacker_p1(postY[]) is true.
+-- Query inj-event(BobReceives(pk(aSigPrivY[]),m)) ==> inj-event(AliceSends(pk(aSigPrivY[]),m)) in process 1.
+Translating the process into Horn clauses...
+Completing...
+Starting query inj-event(BobReceives(pk(aSigPrivY[]),m)) ==> inj-event(AliceSends(pk(aSigPrivY[]),m))
+goal reachable: @sid ≠ @sid_1 && b-inj-event(AliceSends(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))),@occ15_1) -> inj-event(BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))),@occ24_1) && inj-event(BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))),@occ24_2)
+Abbreviations:
+@occ24_1 = @occ24[postYSigned_1 = sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[]),postYEnc_1 = senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),!1 = @sid]
+@occ24_2 = @occ24[postYSigned_1 = sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[]),postYEnc_1 = senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),!1 = @sid_1]
+@occ15_1 = @occ15[!1 = @sid_2]
+
+Derivation:
+Abbreviations:
+@occ24_1 = @occ24[postYSigned_1 = sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[]),postYEnc_1 = senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),!1 = @sid]
+@occ24_2 = @occ24[postYSigned_1 = sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[]),postYEnc_1 = senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),!1 = @sid_1]
+@occ15_1 = @occ15[!1 = @sid_2]
+
+1. The event AliceSends(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))) (with occurrence name @occ15_1) may be executed at {15}.
+So the message (pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[])) may be sent to the attacker in phase 1 at output {16}.
+attacker_p1((pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[]))).
+
+2. By 1, the attacker may know (pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[])) in phase 1.
+Using the function 3-proj-3-tuple the attacker may obtain sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[]) in phase 1.
+attacker_p1(sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[])).
+
+3. By 1, the attacker may know (pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[])) in phase 1.
+Using the function 2-proj-3-tuple the attacker may obtain senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)) in phase 1.
+attacker_p1(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))).
+
+4. By 1, the attacker may know (pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[])) in phase 1.
+Using the function 1-proj-3-tuple the attacker may obtain pk(aSigPrivY[]) in phase 1.
+attacker_p1(pk(aSigPrivY[])).
+
+5. By 4, the attacker may know pk(aSigPrivY[]) in phase 1.
+By 3, the attacker may know senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)) in phase 1.
+By 2, the attacker may know sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[]) in phase 1.
+Using the function 3-tuple the attacker may obtain (pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[])) in phase 1.
+attacker_p1((pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[]))).
+
+6. The message (pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[])) that the attacker may have in phase 1 by 5 may be received at input {19}.
+So event BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))) may be executed at {24} in session @sid_1.
+inj-event(BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))),@occ24_2).
+
+7. By 6, inj-event(BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))),@occ24_2).
+The goal is reached, represented in the following fact:
+inj-event(BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))),@occ24_2).
+
+8. The message (pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),sign(senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil)),aSigPrivY[])) that the attacker may have in phase 1 by 5 may be received at input {19}.
+So event BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))) may be executed at {24} in session @sid.
+inj-event(BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))),@occ24_1).
+
+9. By 8, inj-event(BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))),@occ24_1).
+The goal is reached, represented in the following fact:
+inj-event(BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))),@occ24_1).
+
+10. By 9, inj-event(BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))),@occ24_1).
+By 7, inj-event(BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))),@occ24_2).
+We have @occ24_1 ≠ @occ24_2.
+The goals for injectivity are reached, combined in the following fact:
+inj-event(BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))),@occ24_1) && inj-event(BobReceives(pk(aSigPrivY[]),senc(postY[],hkdf_mk(mac(aChainKeyY[],nil),nil))),@occ24_2).
+
+
+A more detailed output of the traces is available with
+  set traceDisplay = long.
+
+out(c, (~M,~M_1,~M_2)) with ~M = pk(aSigPrivX), ~M_1 = senc(postX,hkdf_mk(mac(aChainKeyX,nil),nil)), ~M_2 = sign(senc(postX,hkdf_mk(mac(aChainKeyX,nil),nil)),aSigPrivX) at {7} in copy a
+
+out(c, ~M_3) with ~M_3 = aChainKeyX at {9} in copy a
+
+event AliceSends(pk(aSigPrivY),senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil))) at {15} in copy a
+
+out(c, (~M_4,~M_5,~M_6)) with ~M_4 = pk(aSigPrivY), ~M_5 = senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil)), ~M_6 = sign(senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil)),aSigPrivY) at {16} in copy a
+
+in(c, (~M_4,~M_5,~M_6)) with ~M_4 = pk(aSigPrivY), ~M_5 = senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil)), ~M_6 = sign(senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil)),aSigPrivY) at {19} in copy a_1
+
+event BobReceives(pk(aSigPrivY),senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil))) at {24} in copy a_1 (goal)
+
+in(c, (~M_4,~M_5,~M_6)) with ~M_4 = pk(aSigPrivY), ~M_5 = senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil)), ~M_6 = sign(senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil)),aSigPrivY) at {19} in copy a_2
+
+event BobReceives(pk(aSigPrivY),senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil))) at {24} in copy a_2 (goal)
+
+The event BobReceives(pk(aSigPrivY),senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil))) is executed at {24} in copy a_1.
+The event BobReceives(pk(aSigPrivY),senc(postY,hkdf_mk(mac(aChainKeyY,nil),nil))) is executed at {24} in copy a_2.
+A trace has been found.
+RESULT inj-event(BobReceives(pk(aSigPrivY[]),m)) ==> inj-event(AliceSends(pk(aSigPrivY[]),m)) is false.
+RESULT (but event(BobReceives(pk(aSigPrivY[]),m)) ==> event(AliceSends(pk(aSigPrivY[]),m)) is true.)
+
+--------------------------------------------------------------
+Verification summary:
+
+Query not attacker_p1(postX[]) is false.
+
+Query not attacker_p1(postY[]) is true.
+
+Query inj-event(BobReceives(pk(aSigPrivY[]),m)) ==> inj-event(AliceSends(pk(aSigPrivY[]),m)) is false.
+
+--------------------------------------------------------------
+
